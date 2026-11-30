@@ -668,10 +668,7 @@ fn set_files(app: &mut ArtApp, ui: &mut egui::Ui) {
                 } else {
                     artapp_core::palette::write_aco(&colors)
                 };
-                app.status = match crate::platform::save_file(ext, &bytes) {
-                    Ok(path) => format!("Conjunto salvo em {}", path.display()),
-                    Err(e) => format!("Não foi possível salvar: {e}"),
-                };
+                app.deliver_export(ext, "application/octet-stream", "Conjunto salvo", Ok(bytes));
             }
         }
     });

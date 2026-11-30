@@ -638,6 +638,8 @@ pub struct ArtApp {
     /// Conferir, baixar e instalar versões novas (Android).
     pub updater: crate::updater::Updater,
     pub backup: crate::backup::Backup,
+    /// Seletor de arquivos do Android aberto (exportar ou importar de qualquer pasta/nuvem).
+    pub doc_pick: Option<crate::doc_pick::Pending>,
     /// Envio dos relatórios de erro ao site (se a pessoa deixar).
     pub crash_upload: crate::crash_upload::Upload,
     /// Reabrir o último projeto (também depois de um erro).
@@ -848,6 +850,7 @@ impl ArtApp {
             projects: crate::projects::Projects::default(),
             updater: crate::updater::Updater::default(),
             backup: crate::backup::Backup::default(),
+            doc_pick: None,
             crash_upload: Default::default(),
             resume: Default::default(),
         };
@@ -1898,49 +1901,33 @@ impl ArtApp {
 
     pub fn export_jpeg(&mut self) {
         self.commit_transform();
-        self.status = match artapp_core::export::jpeg(&self.doc, 92)
-            .and_then(|bytes| platform::save_file("jpg", &bytes))
-        {
-            Ok(path) => format!("Imagem salva em {}", path.display()),
-            Err(e) => format!("Não foi possível salvar: {e}"),
-        };
+        let bytes = artapp_core::export::jpeg(&self.doc, 92);
+        self.deliver_export("jpg", "image/jpeg", "Imagem salva", bytes);
     }
 
     /// Exporta a animação como GIF ou PNG animado (lado maior até 1080 px).
     pub fn export_animation(&mut self, apng: bool) {
         self.commit_transform();
-        let res = if apng {
-            artapp_core::animation::export_apng(&self.doc, 1080, true)
-                .and_then(|b| platform::save_file("png", &b))
+        if apng {
+            let bytes = artapp_core::animation::export_apng(&self.doc, 1080, true);
+            self.deliver_export("png", "image/png", "Animação salva", bytes);
         } else {
-            artapp_core::animation::export_gif(&self.doc, 1080)
-                .and_then(|b| platform::save_file("gif", &b))
-        };
-        self.status = match res {
-            Ok(path) => format!("Animação salva em {}", path.display()),
-            Err(e) => format!("Não foi possível salvar: {e}"),
-        };
+            let bytes = artapp_core::animation::export_gif(&self.doc, 1080);
+            self.deliver_export("gif", "image/gif", "Animação salva", bytes);
+        }
     }
 
     /// Exporta PDF: uma página, ou uma por página com as páginas ligadas.
     pub fn export_pdf(&mut self) {
         self.commit_transform();
-        self.status = match artapp_core::pdf::export(&self.doc)
-            .and_then(|bytes| platform::save_file("pdf", &bytes))
-        {
-            Ok(path) => format!("PDF salvo em {}", path.display()),
-            Err(e) => format!("Não foi possível salvar: {e}"),
-        };
+        let bytes = artapp_core::pdf::export(&self.doc);
+        self.deliver_export("pdf", "application/pdf", "PDF salvo", bytes);
     }
 
     pub fn export_png(&mut self, with_paper: bool) {
         self.commit_transform();
-        self.status = match artapp_core::export::png(&self.doc, with_paper)
-            .and_then(|bytes| platform::save_file("png", &bytes))
-        {
-            Ok(path) => format!("Imagem salva em {}", path.display()),
-            Err(e) => format!("Não foi possível salvar: {e}"),
-        };
+        let bytes = artapp_core::export::png(&self.doc, with_paper);
+        self.deliver_export("png", "image/png", "Imagem salva", bytes);
     }
 
     /// Abre o "Compartilhar" do Android com o desenho em PNG (WhatsApp, Instagram, Drive…).
@@ -2528,6 +2515,7 @@ impl ArtApp {
         self.shortcuts(&ctx);
         self.projects_tick(&ctx);
         self.backup_tick(&ctx);
+        self.doc_pick_tick(&ctx);
         self.updater_tick(&ctx);
         self.brush_store_tick(&ctx);
         self.crash_upload_tick(&ctx);

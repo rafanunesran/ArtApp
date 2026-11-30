@@ -819,6 +819,146 @@ mod android_saf {
     }
 }
 
+/// Seletor de arquivos do Android (Storage Access Framework) para exportar e importar: a pessoa
+/// escolhe qualquer pasta ou provedor (aparelho, cartão SD, Google Drive, outras nuvens). No
+/// desktop não existe (`SUPPORTED` é `false`) e o app segue gravando nas pastas de sempre.
+pub mod docs {
+    pub const SUPPORTED: bool = cfg!(target_os = "android");
+
+    /// Resposta do seletor: `None` = ainda aberto (ou copiando); `Some(Ok(None))` = cancelado;
+    /// `Some(Ok(Some(s)))` = ao exportar, o nome do arquivo criado; ao importar,
+    /// "caminho local\tnome original".
+    pub type Answer = Option<Result<Option<String>, String>>;
+
+    #[cfg(target_os = "android")]
+    pub use super::android_docs::*;
+
+    #[cfg(not(target_os = "android"))]
+    mod desktop {
+        use std::path::Path;
+
+        use super::Answer;
+
+        const NO: &str = "só no Android";
+
+        pub fn save(_src: &Path, _mime: &str, _name: &str) -> Result<(), String> {
+            Err(NO.into())
+        }
+        pub fn open(_mimes: &[&str], _dest: &Path) -> Result<(), String> {
+            Err(NO.into())
+        }
+        pub fn result() -> Answer {
+            Some(Err(NO.into()))
+        }
+    }
+    #[cfg(not(target_os = "android"))]
+    pub use desktop::*;
+}
+
+/// JNI para `io.github.rafanunesran.artapp.DocPicker` (android/app/src/main/java).
+#[cfg(target_os = "android")]
+mod android_docs {
+    use std::path::Path;
+
+    use jni::objects::{JClass, JClassLoader, JObject, JString, JValue};
+    use jni::refs::LoaderContext;
+    use jni::{jni_sig, jni_str};
+
+    use super::android_files::with_activity;
+    use super::docs::Answer;
+
+    fn picker<'l>(env: &mut jni::Env<'l>, act: &JObject) -> jni::errors::Result<JClass<'l>> {
+        let loader = env
+            .call_method(
+                act,
+                jni_str!("getClassLoader"),
+                jni_sig!(() -> java.lang.ClassLoader),
+                &[],
+            )?
+            .l()?;
+        let loader = env.cast_local::<JClassLoader>(loader)?;
+        LoaderContext::Loader(&loader).load_class(
+            env,
+            jni_str!("io.github.rafanunesran.artapp.DocPicker"),
+            true,
+        )
+    }
+
+    fn opt_string(env: &mut jni::Env, obj: JObject) -> jni::errors::Result<Option<String>> {
+        if obj.is_null() {
+            return Ok(None);
+        }
+        let s = JString::cast_local(env, obj)?;
+        Ok(Some(s.try_to_string(env)?))
+    }
+
+    fn started(r: Result<Option<String>, String>) -> Result<(), String> {
+        match r? {
+            None => Ok(()),
+            Some(e) => Err(e),
+        }
+    }
+
+    pub fn save(src: &Path, mime: &str, name: &str) -> Result<(), String> {
+        started(with_activity(|env, act| {
+            let cls = picker(env, act)?;
+            let s = env.new_string(src.to_string_lossy())?;
+            let m = env.new_string(mime)?;
+            let n = env.new_string(name)?;
+            let r = env
+                .call_static_method(
+                    &cls,
+                    jni_str!("save"),
+                    jni_sig!((c: android.content.Context, src: java.lang.String, mime: java.lang.String, name: java.lang.String) -> java.lang.String),
+                    &[JValue::Object(act), JValue::Object(&s), JValue::Object(&m), JValue::Object(&n)],
+                )?
+                .l()?;
+            opt_string(env, r)
+        }))
+    }
+
+    pub fn open(mimes: &[&str], dest: &Path) -> Result<(), String> {
+        started(with_activity(|env, act| {
+            let cls = picker(env, act)?;
+            let m = env.new_string(mimes.join(","))?;
+            let d = env.new_string(dest.to_string_lossy())?;
+            let r = env
+                .call_static_method(
+                    &cls,
+                    jni_str!("open"),
+                    jni_sig!((c: android.content.Context, mimes: java.lang.String, dest: java.lang.String) -> java.lang.String),
+                    &[JValue::Object(act), JValue::Object(&m), JValue::Object(&d)],
+                )?
+                .l()?;
+            opt_string(env, r)
+        }))
+    }
+
+    pub fn result() -> Answer {
+        let r = with_activity(|env, act| {
+            let cls = picker(env, act)?;
+            let r = env
+                .call_static_method(
+                    &cls,
+                    jni_str!("result"),
+                    jni_sig!(() -> java.lang.String),
+                    &[],
+                )?
+                .l()?;
+            opt_string(env, r)
+        });
+        match r {
+            Err(e) => Some(Err(e)),
+            Ok(None) => None,
+            Ok(Some(s)) if s.is_empty() => Some(Ok(None)),
+            Ok(Some(s)) => Some(match s.strip_prefix('!') {
+                Some(e) => Err(e.to_string()),
+                None => Ok(Some(s)),
+            }),
+        }
+    }
+}
+
 /// O que se sabe da caneta que fez um toque.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct PenInfo {
