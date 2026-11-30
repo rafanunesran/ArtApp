@@ -48,6 +48,13 @@
             android:theme="@android:style/Theme.Translucent.NoTitleBar"
             android:configChanges="orientation|screenSize|screenLayout|keyboardHidden" />
 
+        <!-- Exportar ("Salvar em…") e importar de qualquer pasta ou nuvem (DocPicker.java). -->
+        <activity
+            android:name=".DocPicker"
+            android:exported="false"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar"
+            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden" />
+
         <!-- Reabre o app depois de uma atualização rápida (Restart.java), num processo à parte. -->
         <activity
             android:name=".Restart"

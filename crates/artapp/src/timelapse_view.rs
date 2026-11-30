@@ -1,14 +1,12 @@
 //! Timelapse: grava uma foto da tela depois de cada alteração (em segundo plano) e mostra a
 //! janela para assistir e exportar a gravação.
 
-use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, channel};
 
 use artapp_core::timelapse::{self, FPS_RANGE};
 use eframe::egui::{self, Align2, RichText, Vec2};
 
 use crate::app::ArtApp;
-use crate::platform;
 use crate::theme::{color, icon, icon_button_sized, panel_frame};
 
 /// Quanto tempo a tela fica sem mudar antes da foto, em segundos (o fim do traço ainda é
@@ -17,6 +15,9 @@ const QUIET: f64 = 0.5;
 
 /// Uma foto sendo feita em segundo plano: a geração do desenho e o JPEG (ou o erro).
 type Capture = (u64, Receiver<Result<Vec<u8>, String>>);
+
+/// Timelapse exportado: o arquivo e a extensão ("png" ou "gif").
+type Exported = Result<(Vec<u8>, &'static str), String>;
 
 pub struct TimelapseState {
     /// Foto sendo feita: (geração do desenho, resultado).
@@ -34,7 +35,8 @@ pub struct TimelapseState {
     next: f64,
     /// Textura mostrada: (foto, quantas fotos havia, textura).
     tex: Option<(usize, usize, egui::TextureHandle)>,
-    export: Option<Receiver<Result<PathBuf, String>>>,
+    /// Exportando: o arquivo pronto e a extensão ("png" ou "gif").
+    export: Option<Receiver<Exported>>,
 }
 
 impl Default for TimelapseState {
@@ -116,11 +118,18 @@ pub fn show(app: &mut ArtApp, ctx: &egui::Context) {
     if let Some(rx) = &app.timelapse.export {
         match rx.try_recv() {
             Ok(res) => {
-                app.status = match res {
-                    Ok(path) => format!("Timelapse salvo em {}", path.display()),
-                    Err(e) => format!("Não foi possível salvar o timelapse: {e}"),
-                };
                 app.timelapse.export = None;
+                match res {
+                    Ok((bytes, ext)) => {
+                        let mime = if ext == "gif" {
+                            "image/gif"
+                        } else {
+                            "image/png"
+                        };
+                        app.deliver_export(ext, mime, "Timelapse salvo", Ok(bytes));
+                    }
+                    Err(e) => app.status = format!("Não foi possível salvar o timelapse: {e}"),
+                }
             }
             Err(std::sync::mpsc::TryRecvError::Empty) => {
                 ctx.request_repaint_after(std::time::Duration::from_millis(200));
@@ -274,9 +283,9 @@ pub fn show(app: &mut ArtApp, ctx: &egui::Context) {
         let (tx, rx) = channel();
         std::thread::spawn(move || {
             let res = if apng {
-                timelapse::export_apng(&tl, fps).and_then(|b| platform::save_file("png", &b))
+                timelapse::export_apng(&tl, fps).map(|b| (b, "png"))
             } else {
-                timelapse::export_gif(&tl, fps).and_then(|b| platform::save_file("gif", &b))
+                timelapse::export_gif(&tl, fps).map(|b| (b, "gif"))
             };
             let _ = tx.send(res);
         });

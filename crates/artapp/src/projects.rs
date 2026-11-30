@@ -53,8 +53,9 @@ enum Job {
         rx: Receiver<Result<Document, String>>,
         path: PathBuf,
         recovery: bool,
-        /// Abrindo um backup: vira um desenho sem arquivo com este nome.
-        backup: Option<String>,
+        /// Abrindo um backup (ou um arquivo trazido do Drive/nuvem, `true`): vira um desenho sem
+        /// arquivo com este nome.
+        backup: Option<(String, bool)>,
     },
 }
 
@@ -428,6 +429,20 @@ impl ArtApp {
         self.projects.dialog = Some(FileDialog::Open(Browser::with_mode(dir, true)));
     }
 
+    /// Usa o arquivo escolhido para importar (camada, referência, paleta, pincéis…).
+    pub fn use_picked_file(&mut self, use_for: ImageUse, path: &Path) {
+        match use_for {
+            ImageUse::Layer => self.import_image(path),
+            ImageUse::Reference => self.open_reference(path),
+            ImageUse::Palette => self.palette_from_image(path),
+            ImageUse::Swatches => self.import_swatches(path),
+            ImageUse::Brushes => self.import_brushes(path),
+            ImageUse::Model => self.open_model(path),
+            ImageUse::Material => self.import_material_image(path),
+            ImageUse::ExtraTip => self.add_extra_tip_image(path),
+        }
+    }
+
     /// Abre a imagem na janela de referência.
     pub fn open_reference(&mut self, path: &Path) {
         match std::fs::read(path)
@@ -654,9 +669,23 @@ impl ArtApp {
             self.status = "Aguarde: ainda gravando ou abrindo um arquivo.".into();
             return;
         }
+        self.open_untitled(path, name, false);
+    }
+
+    /// Abre a cópia de um arquivo escolhido no seletor do Android (Drive, nuvem…) como desenho
+    /// novo chamado `name`: salvar pergunta onde gravar.
+    pub fn open_copy(&mut self, path: PathBuf, name: String) {
+        self.open_untitled(path, name, true);
+    }
+
+    fn open_untitled(&mut self, path: PathBuf, name: String, copy: bool) {
+        if self.projects.busy() {
+            self.status = "Aguarde: ainda gravando ou abrindo um arquivo.".into();
+            return;
+        }
         self.open_path_as(path, false);
         if let Some(Job::Open { backup, .. }) = &mut self.projects.job {
-            *backup = Some(name);
+            *backup = Some((name, copy));
         }
     }
 
@@ -880,13 +909,17 @@ impl ArtApp {
                         .file_stem()
                         .map(|s| s.to_string_lossy().into_owned())
                         .unwrap_or_default();
-                    if let Some(name) = backup {
+                    if let Some((name, copy)) = backup {
                         // O backup não vira o arquivo do projeto: salvar pergunta onde gravar.
                         self.projects.path = None;
                         self.projects.name = name;
                         self.projects.saved_edits = self.projects.edits.wrapping_sub(1);
-                        self.status =
-                            format!("Backup aberto ({layers} camada(s)). Salve para guardá-lo.");
+                        let what = if copy {
+                            "Arquivo aberto"
+                        } else {
+                            "Backup aberto"
+                        };
+                        self.status = format!("{what} ({layers} camada(s)). Salve para guardá-lo.");
                     } else if recovery {
                         // Continua sem nome; o arquivo de recuperação segue valendo até salvar.
                         self.projects.path = None;
@@ -1003,6 +1036,7 @@ fn open_ui(app: &mut ArtApp, ctx: &egui::Context, b: &mut Browser) -> bool {
     let mut pick: Option<PathBuf> = None;
     let mut go_to: Option<PathBuf> = None;
     let mut op: Option<GalleryOp> = None;
+    let mut elsewhere = false;
     let screen = ctx.content_rect();
     let w = (screen.width() - 32.0).clamp(280.0, 520.0);
     let h = (screen.height() - 140.0).clamp(220.0, 560.0);
@@ -1020,6 +1054,20 @@ fn open_ui(app: &mut ArtApp, ctx: &egui::Context, b: &mut Browser) -> bool {
     window(title).open(&mut open).show(ctx, |ui| {
         ui.set_width(w);
         ui.set_max_width(w);
+        if platform::docs::SUPPORTED {
+            // Seletor do Android: qualquer pasta, cartão SD, Google Drive, outras nuvens.
+            let r = ui
+                .add(
+                    egui::Button::new(
+                        RichText::new("Escolher de outro lugar (Drive, nuvem…)").strong(),
+                    )
+                    .min_size(Vec2::new(0.0, 36.0)),
+                )
+                .on_hover_text("Abre o seletor do Android: pastas, Google Drive, OneDrive…");
+            if r.clicked() {
+                elsewhere = true;
+            }
+        }
         ui.horizontal_wrapped(|ui| {
             for (label, dir) in platform::browse_roots() {
                 if ui.selectable_label(b.dir == dir, label).clicked() {
@@ -1316,18 +1364,17 @@ fn open_ui(app: &mut ArtApp, ctx: &egui::Context, b: &mut Browser) -> bool {
             b.refresh();
         }
     }
+    if elsewhere {
+        app.import_from_anywhere(if b.import {
+            crate::doc_pick::Target::Use(b.image_use)
+        } else {
+            crate::doc_pick::Target::Open
+        });
+        return false;
+    }
     if let Some(path) = pick {
         if b.import {
-            match b.image_use {
-                ImageUse::Layer => app.import_image(&path),
-                ImageUse::Reference => app.open_reference(&path),
-                ImageUse::Palette => app.palette_from_image(&path),
-                ImageUse::Swatches => app.import_swatches(&path),
-                ImageUse::Brushes => app.import_brushes(&path),
-                ImageUse::Model => app.open_model(&path),
-                ImageUse::Material => app.import_material_image(&path),
-                ImageUse::ExtraTip => app.add_extra_tip_image(&path),
-            }
+            app.use_picked_file(b.image_use, &path);
         } else {
             app.open_path(path);
         }
