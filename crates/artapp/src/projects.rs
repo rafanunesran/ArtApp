@@ -810,7 +810,8 @@ impl ArtApp {
         } else {
             p.edits != p.recovery_edits && p.dirty()
         };
-        if !p.autosave || !pending || p.busy() {
+        // Espera o backup em andamento: os dois juntos somariam a memória (desenhos grandes).
+        if !p.autosave || !pending || p.busy() || self.backup.busy() {
             return;
         }
         let drawing = ctx.input(|i| i.pointer.any_down() || i.any_touches());

@@ -275,7 +275,7 @@ pub(crate) fn latest_working_backup(
         };
         let ok = std::fs::read(&path)
             .map_err(|e| e.to_string())
-            .and_then(|b| project::load(&b))
+            .and_then(|b| project::verify(&b))
             .is_ok();
         if ok {
             return Ok(Some((path, e.modified)));
@@ -346,7 +346,8 @@ impl ArtApp {
             self.backup.since = None;
             return;
         }
-        if self.backup.busy() {
+        // Um backup ao mesmo tempo que o app salva ou abre o projeto somaria a memória dos dois.
+        if self.backup.busy() || self.projects.busy() {
             return;
         }
         if let Some(p) = self.backup.pending.take() {
@@ -432,7 +433,9 @@ impl ArtApp {
                 .map_err(|e| format!("{}: {e}", path.display()))
                 .and_then(|bytes| {
                     // Só substitui a cópia anterior se o arquivo salvo abre direito.
-                    project::load(&bytes).map_err(|e| {
+                    // Confere camada por camada (abrir o desenho inteiro de novo dobrava a memória
+                    // logo depois de salvar e fechava o app em desenhos grandes).
+                    project::verify(&bytes).map_err(|e| {
                         format!("o arquivo salvo não abriu ({e}); o backup anterior foi mantido")
                     })?;
                     dest.put(&name, &bytes)

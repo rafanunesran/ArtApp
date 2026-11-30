@@ -167,6 +167,41 @@ impl Blobs {
     }
 }
 
+/// Quantos bytes de pixels (RGBA 8 bits) as camadas lidas ou gravadas ao mesmo tempo podem
+/// ocupar. Fora isso vão em sequência, para salvar e abrir desenhos enormes sem esgotar a
+/// memória do celular.
+const PIXEL_BUDGET: usize = 192 << 20;
+
+fn rect_bytes(r: Rect) -> usize {
+    if r.is_empty() {
+        0
+    } else {
+        (r.width() as usize)
+            .saturating_mul(r.height() as usize)
+            .saturating_mul(4)
+    }
+}
+
+/// Divide os itens (com o custo de cada um) em levas seguidas de custo total até `budget`; um
+/// item maior que o orçamento vai sozinho.
+fn batches(costs: &[usize], budget: usize) -> Vec<std::ops::Range<usize>> {
+    let mut out = Vec::new();
+    let mut start = 0;
+    let mut sum = 0usize;
+    for (i, &c) in costs.iter().enumerate() {
+        if i > start && sum.saturating_add(c) > budget {
+            out.push(start..i);
+            start = i;
+            sum = 0;
+        }
+        sum = sum.saturating_add(c);
+    }
+    if start < costs.len() {
+        out.push(start..costs.len());
+    }
+    out
+}
+
 fn blend_name(b: BlendMode) -> String {
     match serde_json::to_value(b) {
         Ok(serde_json::Value::String(s)) => s,
@@ -186,28 +221,41 @@ pub fn save(doc: &Document) -> Result<Vec<u8>, String> {
     let mut blobs = Blobs::default();
     let preview = preview_png(doc).ok().map(|png| blobs.push(&png));
     let mut layers = Vec::with_capacity(doc.layers.len());
-    // As camadas viram PNG ao mesmo tempo, uma por núcleo (é a parte lenta de salvar).
-    let encoded: Vec<Result<Option<EncodedLayer>, String>> = {
-        use rayon::prelude::*;
-        doc.layers
-            .par_iter()
-            .map(|l| {
-                let r = l.surface.content_bounds();
-                if r.is_empty() {
-                    return Ok(None);
-                }
-                let bytes = l.surface.to_interleaved(r);
-                Ok(Some((r, encode_rgba(r.width(), r.height(), &bytes)?)))
-            })
-            .collect()
-    };
+    // As camadas viram PNG ao mesmo tempo, uma por núcleo (é a parte lenta de salvar), mas em
+    // levas que cabem em `PIXEL_BUDGET`: num desenho grande (100 camadas de 4000×6000), todas de
+    // uma vez esgotavam a memória do celular e o Android fechava o app ao salvar.
+    let costs: Vec<usize> = doc
+        .layers
+        .iter()
+        .map(|l| rect_bytes(l.surface.content_bounds()))
+        .collect();
+    let mut encoded: Vec<Option<(Rect, Blob)>> = Vec::with_capacity(doc.layers.len());
+    for range in batches(&costs, PIXEL_BUDGET) {
+        let part: Vec<Result<Option<EncodedLayer>, String>> = {
+            use rayon::prelude::*;
+            doc.layers[range]
+                .par_iter()
+                .map(|l| {
+                    let r = l.surface.content_bounds();
+                    if r.is_empty() {
+                        return Ok(None);
+                    }
+                    let bytes = l.surface.to_interleaved(r);
+                    Ok(Some((r, encode_rgba(r.width(), r.height(), &bytes)?)))
+                })
+                .collect()
+        };
+        for enc in part {
+            encoded.push(enc?.map(|(r, png)| (r, blobs.push(&png))));
+        }
+    }
     for (l, enc) in doc.layers.iter().zip(encoded) {
-        let pixels = enc?.map(|(r, png)| Pixels {
+        let pixels = enc.map(|(r, png)| Pixels {
             x: r.x0,
             y: r.y0,
             w: r.width(),
             h: r.height(),
-            png: blobs.push(&png),
+            png,
         });
         let vector = l
             .vector
@@ -252,12 +300,15 @@ pub fn save(doc: &Document) -> Result<Vec<u8>, String> {
         colors: doc.colors.clone(),
     };
     let json = serde_json::to_vec(&manifest).map_err(|e| e.to_string())?;
-    let mut out = Vec::with_capacity(HEADER_LEN + json.len() + blobs.0.len());
-    out.extend_from_slice(MAGIC);
-    out.extend_from_slice(&VERSION.to_le_bytes());
-    out.extend_from_slice(&(json.len() as u32).to_le_bytes());
-    out.extend_from_slice(&json);
-    out.extend_from_slice(&blobs.0);
+    let mut head = Vec::with_capacity(HEADER_LEN + json.len());
+    head.extend_from_slice(MAGIC);
+    head.extend_from_slice(&VERSION.to_le_bytes());
+    head.extend_from_slice(&(json.len() as u32).to_le_bytes());
+    head.extend_from_slice(&json);
+    // Põe o cabeçalho na frente dos dados no mesmo buffer (sem uma segunda cópia do arquivo).
+    let mut out = blobs.0;
+    out.reserve_exact(head.len());
+    out.splice(0..0, head);
     Ok(out)
 }
 
@@ -309,10 +360,17 @@ pub fn load(bytes: &[u8]) -> Result<Document, String> {
     let m: Manifest =
         serde_json::from_slice(json).map_err(|e| format!("projeto corrompido: {e}"))?;
     let data = bytes.get(HEADER_LEN + len..).unwrap_or_default();
-    // Os PNG das camadas são lidos ao mesmo tempo, um por núcleo.
-    let decoded: Vec<Result<Option<Surface>, String>> = {
+    // Os PNG das camadas são lidos ao mesmo tempo, um por núcleo, em levas que cabem em
+    // `PIXEL_BUDGET` (ver `save`).
+    let costs: Vec<usize> = m
+        .layers
+        .iter()
+        .map(|e| e.pixels.as_ref().map_or(0, pixels_bytes))
+        .collect();
+    let mut decoded: Vec<Result<Option<Surface>, String>> = Vec::with_capacity(m.layers.len());
+    for range in batches(&costs, PIXEL_BUDGET) {
         use rayon::prelude::*;
-        m.layers
+        let part: Vec<Result<Option<Surface>, String>> = m.layers[range]
             .par_iter()
             .map(|e| {
                 let Some(p) = &e.pixels else {
@@ -327,8 +385,9 @@ pub fn load(bytes: &[u8]) -> Result<Document, String> {
                 s.prune();
                 Ok(Some(s))
             })
-            .collect()
-    };
+            .collect();
+        decoded.extend(part);
+    }
     let mut layers = Vec::with_capacity(m.layers.len());
     let mut seen = std::collections::HashSet::new();
     let mut next_free = m.layers.iter().map(|l| l.id).max().unwrap_or(0) + 1;
@@ -395,6 +454,44 @@ pub fn load(bytes: &[u8]) -> Result<Document, String> {
     }
     doc.colors = m.colors.iter().take(MAX_COLORS).copied().collect();
     Ok(doc)
+}
+
+fn pixels_bytes(p: &Pixels) -> usize {
+    (p.w as usize)
+        .saturating_mul(p.h as usize)
+        .saturating_mul(4)
+}
+
+/// Confere se um projeto abre direito (cabeçalho, manifesto, todos os pedaços e cada PNG e arte
+/// vetorial), sem montar o documento: as camadas são lidas uma de cada vez e descartadas, então a
+/// memória usada é a de uma camada, não a do desenho inteiro. Usado antes de trocar um backup.
+pub fn verify(bytes: &[u8]) -> Result<(), String> {
+    let (_, len) = header(bytes)?;
+    let json = bytes
+        .get(HEADER_LEN..HEADER_LEN + len)
+        .ok_or("projeto corrompido (arquivo cortado)")?;
+    let m: Manifest =
+        serde_json::from_slice(json).map_err(|e| format!("projeto corrompido: {e}"))?;
+    let data = bytes.get(HEADER_LEN + len..).unwrap_or_default();
+    if let Some(b) = &m.preview {
+        slice(data, b)?;
+    }
+    for e in &m.layers {
+        if let Some(p) = &e.pixels {
+            let (w, h, _) = decode_rgba(slice(data, &p.png)?)?;
+            if (w, h) != (p.w, p.h) {
+                return Err("projeto corrompido (pixels de tamanho errado)".into());
+            }
+        }
+        if let Some(b) = &e.vector {
+            vectorcraft_format::load(slice(data, b)?)
+                .map_err(|e| format!("arte vetorial corrompida: {e}"))?;
+        }
+    }
+    if let Some(b) = &m.model_obj {
+        slice(data, b)?;
+    }
+    Ok(())
 }
 
 /// A miniatura de um projeto no disco (PNG), lendo só o começo do arquivo.
@@ -497,6 +594,40 @@ mod tests {
     #![allow(clippy::unwrap_used)]
     use super::*;
     use crate::vector::{Shape, VectorStyle};
+
+    #[test]
+    fn batches_respect_budget() {
+        assert_eq!(batches(&[], 10), Vec::<std::ops::Range<usize>>::new());
+        assert_eq!(batches(&[4, 4, 4, 20, 1], 10), vec![0..2, 2..3, 3..4, 4..5]);
+        assert_eq!(batches(&[0, 0, 0], 10), vec![0..3]);
+    }
+
+    #[test]
+    fn verify_accepts_saved_and_rejects_cut() {
+        let bytes = save(&painted()).unwrap();
+        verify(&bytes).unwrap();
+        assert!(verify(&bytes[..bytes.len() - 10]).is_err());
+        assert!(verify(b"nada").is_err());
+    }
+
+    #[test]
+    fn save_in_small_batches_roundtrips() {
+        let mut doc = painted();
+        for i in 0..5 {
+            let id = doc.layers.len() as u64 + 100 + i;
+            let mut l = doc.layers[0].clone();
+            l.id = id;
+            doc.layers.push(l);
+        }
+        let bytes = save(&doc).unwrap();
+        let back = load(&bytes).unwrap();
+        assert_eq!(back.layers.len(), doc.layers.len());
+        for (a, b) in doc.layers.iter().zip(&back.layers) {
+            let r = a.surface.content_bounds();
+            assert_eq!(r, b.surface.content_bounds());
+            assert_eq!(a.surface.to_interleaved(r), b.surface.to_interleaved(r));
+        }
+    }
 
     fn painted() -> Document {
         let mut doc = Document::new(64, 48);
