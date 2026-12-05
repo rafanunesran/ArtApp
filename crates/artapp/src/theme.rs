@@ -404,29 +404,31 @@ pub fn color_chips(
     main: Color32,
     sub: Color32,
     transparent: bool,
+    side: f32,
 ) -> Option<ColorChip> {
-    let side = TOUCH;
+    // Desenhado para 44×44; em tamanhos menores tudo encolhe junto.
+    let k = side / TOUCH;
     let (rect, resp) = ui.allocate_exact_size(Vec2::splat(side), Sense::click_and_drag());
     let p = ui.painter();
-    let main_c = rect.min + Vec2::new(17.0, 17.0);
-    let sub_c = rect.min + Vec2::new(30.0, 30.0);
-    let tr_c = rect.min + Vec2::new(9.0, 36.0);
+    let main_c = rect.min + Vec2::new(17.0, 17.0) * k;
+    let sub_c = rect.min + Vec2::new(30.0, 30.0) * k;
+    let tr_c = rect.min + Vec2::new(9.0, 36.0) * k;
     let ring = |c: egui::Pos2, r: f32, on: bool| {
         let edge = if on { color::ACCENT } else { color::BORDER };
         p.circle_filled(c, r + 2.5, edge);
         p.circle_filled(c, r + 1.0, Color32::WHITE);
     };
-    ring(sub_c, 9.0, false);
-    p.circle_filled(sub_c, 9.0, sub);
-    ring(main_c, 12.0, !transparent);
-    p.circle_filled(main_c, 12.0, main);
-    ring(tr_c, 6.0, transparent);
+    ring(sub_c, 9.0 * k, false);
+    p.circle_filled(sub_c, 9.0 * k, sub);
+    ring(main_c, 12.0 * k, !transparent);
+    p.circle_filled(main_c, 12.0 * k, main);
+    ring(tr_c, 6.0 * k, transparent);
     for (i, q) in [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)]
         .into_iter()
         .enumerate()
     {
         let shade = if i == 0 || i == 3 { 200 } else { 140 };
-        let r = egui::Rect::from_two_pos(tr_c, tr_c + Vec2::new(q.0 * 4.2, q.1 * 4.2));
+        let r = egui::Rect::from_two_pos(tr_c, tr_c + Vec2::new(q.0 * 4.2 * k, q.1 * 4.2 * k));
         p.rect_filled(r, 0.0, Color32::from_gray(shade));
     }
     // Arrastar a cor principal leva uma bolinha da cor; soltar na tela preenche ali.
@@ -451,9 +453,9 @@ pub fn color_chips(
         return None;
     }
     let at = resp.interact_pointer_pos()?;
-    Some(if at.distance(tr_c) <= 9.0 {
+    Some(if at.distance(tr_c) <= 9.0 * k {
         ColorChip::Transparent
-    } else if at.distance(main_c) <= 14.0 {
+    } else if at.distance(main_c) <= 14.0 * k {
         ColorChip::Main
     } else {
         ColorChip::Sub

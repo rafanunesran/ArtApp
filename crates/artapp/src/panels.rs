@@ -2,8 +2,8 @@
 //! opacidade, painel do pincel, painel de camadas, seletor de cor, avisos e o diálogo de nova tela.
 //!
 //! Tudo flutua sobre a tela de desenho (que ocupa a janela inteira), como no protótipo feito no
-//! Lovable. Em celular na vertical, as ferramentas vão para uma barra embaixo e os painéis viram
-//! folhas que sobem de baixo.
+//! Lovable. Em celular na vertical, as ferramentas ficam numa coluna estreita que rola e os painéis
+//! viram folhas que sobem de baixo, ao lado dela.
 
 use artapp_core::BlendMode;
 use eframe::egui::{
@@ -32,12 +32,25 @@ fn rail_cols(canvas: egui::Rect) -> usize {
     }
 }
 
-/// Largura ocupada pelo trilho.
 /// Largura dos sliders laterais.
 const SLIDER_W: f32 = 36.0;
 
-fn rail_w(canvas: egui::Rect) -> f32 {
-    RAIL_W + (rail_cols(canvas) - 1) as f32 * (theme::TOUCH + 2.0)
+/// Lado dos botões do trilho no celular em pé: menores que o toque padrão para a coluna ser
+/// estreita e roubar pouco da tela.
+const PORTRAIT_BTN: f32 = 38.0;
+
+/// Lado dos botões do trilho.
+fn rail_btn(portrait: bool) -> f32 {
+    if portrait { PORTRAIT_BTN } else { theme::TOUCH }
+}
+
+/// Largura ocupada pelo trilho. Em pé é sempre uma coluna só, que rola.
+fn rail_w(canvas: egui::Rect, portrait: bool) -> f32 {
+    if portrait {
+        PORTRAIT_BTN + 8.0
+    } else {
+        RAIL_W + (rail_cols(canvas) - 1) as f32 * (theme::TOUCH + 2.0)
+    }
 }
 const THUMB: Vec2 = Vec2::new(40.0, 40.0);
 
@@ -808,7 +821,7 @@ fn update_menu_item(app: &mut ArtApp, ui: &mut egui::Ui) {
 
 // ---------- Ferramentas ----------
 
-fn tool_buttons(app: &mut ArtApp, ui: &mut egui::Ui, vertical: bool, cols: usize) {
+fn tool_buttons(app: &mut ArtApp, ui: &mut egui::Ui, vertical: bool, cols: usize, side: f32) {
     let separator = |ui: &mut egui::Ui| {
         if vertical {
             ui.add(egui::Separator::default().horizontal().spacing(6.0));
@@ -823,10 +836,10 @@ fn tool_buttons(app: &mut ArtApp, ui: &mut egui::Ui, vertical: bool, cols: usize
         let mut buttons = |ui: &mut egui::Ui| {
             for &t in group {
                 if t == Tool::Brush {
-                    kit_buttons(app, ui);
+                    kit_buttons(app, ui, side);
                     continue;
                 }
-                let r = icon_button(ui, t.icon(), app.tool == t, t.label());
+                let r = theme::icon_button_sized(ui, t.icon(), app.tool == t, t.label(), side);
                 // Segurar (ou botão direito): usa a ferramenta num traço só e volta.
                 if r.long_touched() || r.secondary_clicked() {
                     app.start_oneshot(t);
@@ -857,11 +870,11 @@ fn tool_buttons(app: &mut ArtApp, ui: &mut egui::Ui, vertical: bool, cols: usize
 
 /// Lápis, Caneta, Spray, Pincel e Texturas e especiais no lugar do botão único de pincel: cada
 /// um volta ao último pincel usado nele. Tocar de novo abre os pincéis; segurar usa num traço só.
-fn kit_buttons(app: &mut ArtApp, ui: &mut egui::Ui) {
+fn kit_buttons(app: &mut ArtApp, ui: &mut egui::Ui, side: f32) {
     let current = (app.tool == Tool::Brush).then(|| app.current_kit());
     for kit in crate::app::BrushKit::ALL {
         let on = current == Some(kit);
-        let r = icon_button(ui, kit.icon(), on, kit.label());
+        let r = theme::icon_button_sized(ui, kit.icon(), on, kit.label(), side);
         if r.long_touched() || r.secondary_clicked() {
             let back = app.oneshot.unwrap_or(app.tool);
             app.choose_kit(kit);
@@ -894,8 +907,8 @@ fn group_buttons(group: &[Tool]) -> usize {
 
 /// As cores principal/secundária/transparente. Fica fora da rolagem das ferramentas para estar
 /// sempre à vista: tocar na principal abre o seletor de cor.
-fn color_button(app: &mut ArtApp, ui: &mut egui::Ui) {
-    match theme::color_chips(ui, app.color, app.sub_color, app.transparent) {
+fn color_button(app: &mut ArtApp, ui: &mut egui::Ui, side: f32) {
+    match theme::color_chips(ui, app.color, app.sub_color, app.transparent, side) {
         Some(theme::ColorChip::Main) => {
             if app.transparent {
                 app.transparent = false;
@@ -914,58 +927,51 @@ fn color_button(app: &mut ArtApp, ui: &mut egui::Ui) {
     }
 }
 
-/// Trilho vertical de ferramentas, à esquerda (tablet/desktop e celular deitado). As cores ficam
-/// no topo, fixas; as ferramentas rolam quando não cabem na altura.
+/// Trilho vertical de ferramentas, à esquerda (à direita para canhotos). As cores ficam no
+/// topo, fixas; as ferramentas rolam quando não cabem na altura. No celular em pé é uma coluna
+/// só, estreita e com botões menores, que ocupa no máximo uns dois terços da altura e rola.
 pub fn tool_rail(app: &mut ArtApp, ctx: &egui::Context, canvas: egui::Rect) {
-    let cols = rail_cols(canvas);
+    let portrait = app.portrait;
+    let cols = if portrait { 1 } else { rail_cols(canvas) };
+    let side = rail_btn(portrait);
     // Fileiras de botões por grupo, mais as cores, os separadores e as margens.
     let groups = Tool::groups(app.simple_mode);
     let rows: usize = groups.iter().map(|g| group_buttons(g).div_ceil(cols)).sum();
-    let rail_h = (rows + 1) as f32 * (theme::TOUCH + 2.0) + groups.len() as f32 * 16.0 + 16.0;
-    let h = rail_h.min(canvas.height() - 2.0 * GAP);
+    let rail_h = (rows + 1) as f32 * (side + 2.0) + groups.len() as f32 * 16.0 + 16.0;
+    let max_h = if portrait {
+        (canvas.height() * 0.68).max(4.0 * side)
+    } else {
+        canvas.height()
+    };
+    let h = rail_h
+        .min(max_h - 2.0 * GAP)
+        .min(canvas.height() - 2.0 * GAP);
+    let w = rail_w(canvas, portrait);
     // Centralizado na altura, como no protótipo; encosta no topo se a tela for baixa.
     let y = (canvas.center().y - h / 2.0).max(canvas.min.y + GAP);
+    let x = if app.left_handed {
+        canvas.max.x - (if portrait { 6.0 } else { GAP }) - w
+    } else {
+        canvas.min.x + if portrait { 6.0 } else { GAP }
+    };
     egui::Area::new(Id::unique("rail"))
         .order(Order::Foreground)
-        .fixed_pos(Pos2::new(
-            if app.left_handed {
-                canvas.max.x - GAP - rail_w(canvas)
-            } else {
-                canvas.min.x + GAP
-            },
-            y,
-        ))
+        .fixed_pos(Pos2::new(x, y))
         .show(ctx, |ui| {
             panel_frame()
                 .inner_margin(egui::Margin::same(4))
                 .show(ui, |ui| {
-                    ui.set_width(rail_w(canvas) - 8.0);
+                    ui.set_width(w - 8.0);
                     ui.spacing_mut().item_spacing.y = 2.0;
                     ui.vertical_centered(|ui| {
-                        color_button(app, ui);
+                        color_button(app, ui, side);
                         ui.add(egui::Separator::default().horizontal().spacing(6.0));
                         egui::ScrollArea::vertical()
-                            .max_height((h - theme::TOUCH - 24.0).max(theme::TOUCH))
-                            .show(ui, |ui| tool_buttons(app, ui, true, cols));
+                            .max_height((h - side - 24.0).max(side))
+                            .show(ui, |ui| tool_buttons(app, ui, true, cols, side));
                     });
                 });
         });
-}
-
-/// Barra de ferramentas horizontal embaixo (celular em pé). As cores ficam fixas à esquerda e as
-/// ferramentas rolam para o lado.
-pub fn bottom_tools(app: &mut ArtApp, ui: &mut egui::Ui) {
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 2.0;
-        color_button(app, ui);
-        ui.add(egui::Separator::default().vertical().spacing(6.0));
-        egui::ScrollArea::horizontal().show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 2.0;
-                tool_buttons(app, ui, false, 1);
-            });
-        });
-    });
 }
 
 /// Altura dos sliders laterais: menores quando a tela é baixa (celular deitado).
@@ -980,11 +986,12 @@ pub fn side_sliders(app: &mut ArtApp, ctx: &egui::Context, canvas: egui::Rect, p
     }
     let h = slider_h(canvas);
     // Canhoto: as ferramentas e os sliders vão para a direita.
-    let x = match (portrait, app.left_handed) {
-        (true, false) => canvas.min.x + 6.0,
-        (true, true) => canvas.max.x - 6.0 - SLIDER_W,
-        (false, false) => canvas.min.x + GAP + rail_w(canvas) + 8.0,
-        (false, true) => canvas.max.x - GAP - rail_w(canvas) - 8.0 - SLIDER_W,
+    // Ao lado do trilho de ferramentas (em pé ele fica colado na borda, com 6 de margem).
+    let edge = if portrait { 6.0 } else { GAP };
+    let x = if app.left_handed {
+        canvas.max.x - edge - rail_w(canvas, portrait) - 6.0 - SLIDER_W
+    } else {
+        canvas.min.x + edge + rail_w(canvas, portrait) + 6.0
     };
     let y = if portrait {
         canvas.min.y + GAP
@@ -1060,6 +1067,8 @@ pub enum Place<'a> {
         canvas: egui::Rect,
         portrait: bool,
         right: bool,
+        /// Canhoto: a coluna de ferramentas fica à direita.
+        left_handed: bool,
     },
     Dock {
         ui: &'a mut egui::Ui,
@@ -1128,7 +1137,7 @@ fn panel_area(
     title: &str,
     add: impl FnOnce(&mut egui::Ui, f32),
 ) -> PanelEvents {
-    let (ctx, canvas, portrait, right) = match place {
+    let (ctx, canvas, portrait, right, left_handed) = match place {
         Place::Dock { ui, right, width } => {
             let panel = if right {
                 egui::Panel::right(format!("{id}_dock"))
@@ -1157,13 +1166,21 @@ fn panel_area(
             canvas,
             portrait,
             right,
-        } => (ctx, canvas, portrait, right),
+            left_handed,
+        } => (ctx, canvas, portrait, right, left_handed),
     };
     let (pos, width, max_h) = if portrait {
+        // Folha embaixo, ao lado da coluna de ferramentas (que continua à vista).
         let h = canvas.height() * 0.55;
+        let rail = 6.0 + rail_w(canvas, true) + 4.0;
+        let x = if left_handed {
+            canvas.min.x + 6.0
+        } else {
+            canvas.min.x + rail
+        };
         (
-            Pos2::new(canvas.min.x + 6.0, canvas.max.y - h - 6.0),
-            canvas.width() - 12.0,
+            Pos2::new(x, canvas.max.y - h - 6.0),
+            canvas.width() - rail - 6.0,
             h - 24.0,
         )
     } else if right {
@@ -1175,7 +1192,7 @@ fn panel_area(
         )
     } else {
         // Ao lado do trilho e dos sliders.
-        let x = canvas.min.x + GAP + rail_w(canvas) + 56.0;
+        let x = canvas.min.x + GAP + rail_w(canvas, false) + 56.0;
         (
             Pos2::new(x, canvas.min.y + GAP),
             PANEL_W.min(canvas.max.x - x - GAP),
@@ -4300,10 +4317,15 @@ pub fn color_popup(app: &mut ArtApp, ctx: &egui::Context, canvas: egui::Rect, po
     let full_h: f32 = 540.0;
     let max_h = full_h.min(canvas.height() - 12.0);
     let pos = if portrait {
-        Pos2::new(canvas.min.x + 6.0, canvas.max.y - max_h - 6.0)
+        let x = if app.left_handed {
+            canvas.min.x + 6.0
+        } else {
+            canvas.min.x + 6.0 + rail_w(canvas, true) + 4.0
+        };
+        Pos2::new(x, canvas.max.y - max_h - 6.0)
     } else {
         Pos2::new(
-            canvas.min.x + GAP + rail_w(canvas) + 8.0,
+            canvas.min.x + GAP + rail_w(canvas, false) + 8.0,
             (canvas.min.y + 300.0)
                 .min(canvas.max.y - max_h - 6.0)
                 .max(canvas.min.y + 6.0),
@@ -4350,8 +4372,10 @@ pub fn floating_color(app: &mut ArtApp, ctx: &egui::Context, canvas: egui::Rect,
         return;
     }
     let mut bounds = canvas.shrink(4.0);
-    if !portrait {
-        bounds.min.x = canvas.min.x + GAP + rail_w(canvas) + 4.0;
+    if portrait {
+        bounds.min.x = canvas.min.x + 6.0 + rail_w(canvas, true) + 4.0;
+    } else {
+        bounds.min.x = canvas.min.x + GAP + rail_w(canvas, false) + 4.0;
     }
     // Margens da moldura (8 de cada lado) e a barra de título.
     let max = (bounds.width() - 16.0)

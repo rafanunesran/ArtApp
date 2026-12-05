@@ -2539,11 +2539,6 @@ impl ArtApp {
                 .frame(bar)
                 .show(ui, |ui| panels::top_bar(self, ui));
         }
-        if portrait && !hide {
-            egui::Panel::bottom("bottom_tools")
-                .frame(bar)
-                .show(ui, |ui| panels::bottom_tools(self, ui));
-        }
         crate::anim_bar::tick(self, &ctx);
         crate::timelapse_view::record(self, &ctx);
         crate::view3d::sync(self);
@@ -2589,9 +2584,7 @@ impl ArtApp {
             crate::resume::show(self, &ctx);
             return;
         }
-        if !portrait {
-            panels::tool_rail(self, &ctx, canvas);
-        }
+        panels::tool_rail(self, &ctx, canvas);
         panels::side_sliders(self, &ctx, canvas, portrait);
         if self.show_tools_panel && !self.tools_docked() {
             let right = self.workspace.tools_right;
@@ -2600,6 +2593,7 @@ impl ArtApp {
                 canvas,
                 portrait,
                 right,
+                left_handed: self.left_handed,
             };
             panels::brush_panel(self, place);
         }
@@ -2610,6 +2604,7 @@ impl ArtApp {
                 canvas,
                 portrait,
                 right,
+                left_handed: self.left_handed,
             };
             panels::layers_panel(self, place);
         }
