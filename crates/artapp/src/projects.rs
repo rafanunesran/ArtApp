@@ -147,6 +147,8 @@ pub struct Browser {
     edit: Option<GalleryEdit>,
     /// Atalhos (procurados uma vez: ver discos e nuvens a cada quadro seria lento).
     places: Vec<Place>,
+    /// Aviso mostrado sob os atalhos (ex.: como ter o Google Drive no computador).
+    note: Option<String>,
 }
 
 enum GalleryEdit {
@@ -162,6 +164,16 @@ enum GalleryOp {
     Cancel,
     Duplicate(PathBuf),
     Move(PathBuf, PathBuf),
+}
+
+/// Pasta de cache do Google Drive para computador (nome só com números, como
+/// `113856809453205623304`): não tem os arquivos com nome, só pedaços.
+fn is_drive_cache(path: &Path, name: &str) -> bool {
+    name.len() >= 15
+        && name.bytes().all(|b| b.is_ascii_digit())
+        && ["content_cache", "metadata_sqlite_db", "thumbnails_cache"]
+            .iter()
+            .any(|n| path.join(n).exists())
 }
 
 /// Arquivos de amostras de cor.
@@ -234,6 +246,7 @@ impl Browser {
             import,
             edit: None,
             places: places(),
+            note: None,
         };
         b.refresh();
         b
@@ -272,7 +285,12 @@ impl Browser {
             if !is_dir && !wanted {
                 continue;
             }
-            let stack = (is_dir && !self.import)
+            if is_dir && is_drive_cache(&path, &name) {
+                continue;
+            }
+            // Pilhas só na pasta de projetos: fora dela as pastas são pastas comuns (e contar
+            // os desenhos de cada uma seria lento no Google Drive e em discos de rede).
+            let stack = (is_dir && !self.import && self.dir.starts_with(platform::projects_dir()))
                 .then(|| gallery::stack_info(&path, |p| kind_of(p).is_some()));
             self.entries.push(Entry {
                 path,
@@ -1070,6 +1088,14 @@ fn places() -> Vec<Place> {
             dir: Some(dir),
         });
     }
+    if !platform::docs::SUPPORTED && !out.iter().any(|p| p.label.starts_with("Google Drive")) {
+        // Sem o Google Drive para computador: o atalho explica como ter.
+        out.push(Place {
+            label: "Google Drive".into(),
+            glyph: icon::CLOUD,
+            dir: None,
+        });
+    }
     if platform::docs::SUPPORTED {
         // Seletor do Android: Google Drive, OneDrive, outras pastas e apps.
         out.push(Place {
@@ -1427,14 +1453,18 @@ fn grid_view(
                             egui::pos2(cell.right() - 34.0, cell.top() + 4.0),
                             Vec2::splat(30.0),
                         );
-                        ui.scope_builder(egui::UiBuilder::new().max_rect(mr), |ui| {
+                        // Filho solto: `scope_builder` reservaria espaço e empurraria as
+                        // linhas seguintes para cima desta.
+                        let mut mui = ui.new_child(egui::UiBuilder::new().max_rect(mr));
+                        {
+                            let ui = &mut mui;
                             ui.menu_button(
                                 RichText::new(icon::ELLIPSIS.to_string())
                                     .font(crate::theme::icon_font(18.0))
                                     .color(color::TEXT),
                                 |ui| item_menu(ui, it, targets, &mut out.op),
                             );
-                        });
+                        }
                     }
                     if resp.clicked() {
                         out.take(it);
@@ -1522,6 +1552,7 @@ fn open_ui(app: &mut ArtApp, ctx: &egui::Context, b: &mut Browser) -> bool {
     let mut go_to: Option<PathBuf> = None;
     let mut picked = Picked::default();
     let mut elsewhere = false;
+    let mut drive_hint = false;
     let screen = ctx.content_rect();
     let w = (screen.width() - 32.0).clamp(280.0, 720.0);
     let h = (screen.height() - 260.0).clamp(180.0, 620.0);
@@ -1554,12 +1585,24 @@ fn open_ui(app: &mut ArtApp, ctx: &egui::Context, b: &mut Browser) -> bool {
                         if r.clicked() {
                             match &p.dir {
                                 Some(d) => go_to = Some(d.clone()),
-                                None => elsewhere = true,
+                                None if platform::docs::SUPPORTED => elsewhere = true,
+                                None => drive_hint = true,
                             }
                         }
                     }
                 });
             });
+        if drive_hint {
+            b.note = Some(
+                "O Google Drive não foi encontrado neste computador. Instale o “Google Drive para \
+                 computador”: ele cria um disco (normalmente G:) com “Meu Drive”, que aparece \
+                 aqui como atalho."
+                    .into(),
+            );
+        }
+        if let Some(n) = &b.note {
+            ui.add(egui::Label::new(muted(n.as_str())).wrap());
+        }
         ui.add_space(4.0);
         // Caminho: cada pasta é um botão; a seta sobe uma pasta.
         ui.horizontal(|ui| {

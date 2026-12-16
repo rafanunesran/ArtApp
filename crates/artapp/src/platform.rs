@@ -169,17 +169,12 @@ pub fn extra_places() -> Vec<(String, PlaceKind, PathBuf)> {
             if !root.is_dir() {
                 continue;
             }
-            // Google Drive para computador monta um disco com "Meu Drive" dentro.
-            let mut drive_found = false;
-            for my in ["Meu Drive", "My Drive"] {
-                let d = root.join(my);
-                if d.is_dir() {
-                    out.push(("Google Drive".into(), PlaceKind::Cloud, d));
-                    drive_found = true;
-                    break;
-                }
-            }
-            if !drive_found {
+            // Google Drive para computador (modo "transmitir") monta um disco virtual (G:)
+            // com "Meu Drive", "Drives compartilhados" e "Outros computadores" dentro: o
+            // atalho abre a raiz para mostrar os três.
+            if MY_DRIVE.iter().any(|m| root.join(m).is_dir()) {
+                out.push(("Google Drive".into(), PlaceKind::Cloud, root));
+            } else {
                 out.push((format!("Disco {}:", letter as char), PlaceKind::Drive, root));
             }
         }
@@ -202,7 +197,7 @@ pub fn extra_places() -> Vec<(String, PlaceKind, PathBuf)> {
                     let name = e.file_name().to_string_lossy().into_owned();
                     let p = e.path();
                     if name.starts_with("GoogleDrive") {
-                        let my = ["Meu Drive", "My Drive"]
+                        let my = MY_DRIVE
                             .iter()
                             .map(|m| p.join(m))
                             .find(|d| d.is_dir())
@@ -215,12 +210,7 @@ pub fn extra_places() -> Vec<(String, PlaceKind, PathBuf)> {
                     }
                 }
             }
-            for (label, dir) in [
-                ("Google Drive", "Google Drive"),
-                ("Google Drive", "GoogleDrive"),
-                ("Dropbox", "Dropbox"),
-                ("OneDrive", "OneDrive"),
-            ] {
+            for (label, dir) in [("Dropbox", "Dropbox"), ("OneDrive", "OneDrive")] {
                 let d = h.join(dir);
                 if d.is_dir() && !out.iter().any(|o| o.0 == label) {
                     out.push((label.into(), PlaceKind::Cloud, d));
@@ -228,8 +218,39 @@ pub fn extra_places() -> Vec<(String, PlaceKind, PathBuf)> {
             }
         }
     }
+    // Google Drive no modo "espelhar" (e apps antigos/não oficiais): uma pasta comum na
+    // pasta pessoal ("Meu Drive", "Google Drive"…).
+    #[cfg(not(target_os = "android"))]
+    if let Some(h) = home() {
+        let names = MY_DRIVE
+            .iter()
+            .copied()
+            .chain(["Google Drive", "GoogleDrive"]);
+        for name in names {
+            let d = h.join(name);
+            if d.is_dir() && !out.iter().any(|o| o.2 == d) {
+                let label = if out.iter().any(|o| o.0.starts_with("Google Drive")) {
+                    format!("Google Drive ({name})")
+                } else {
+                    "Google Drive".to_string()
+                };
+                out.push((label, PlaceKind::Cloud, d));
+            }
+        }
+    }
     out
 }
+
+/// Nome da pasta "Meu Drive" do Google Drive para computador nos idiomas mais comuns.
+#[cfg(not(target_os = "android"))]
+const MY_DRIVE: [&str; 6] = [
+    "Meu Drive",
+    "My Drive",
+    "Mi unidad",
+    "Mon Drive",
+    "Il mio Drive",
+    "Meine Ablage",
+];
 
 /// O app pode ler arquivos de outros apps (ex.: um PSD baixado)? No desktop, sempre.
 pub fn can_read_shared_files() -> bool {
