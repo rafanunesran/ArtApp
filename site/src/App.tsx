@@ -46,10 +46,10 @@ const gallery = [
 ];
 
 const desktop = [
-  { icon: Monitor, t: "Windows 10/11", file: "ArtApp-Windows-x64.zip", d: <>Extraia e abra <b>ArtApp.exe</b>. No aviso do SmartScreen: Mais informações › Executar assim mesmo.</> },
-  { icon: Terminal, t: "Linux x64", file: "ArtApp-Linux-x64.tar.gz", d: <>Extraia e rode <b>./install.sh</b> (põe no menu) ou <b>./artapp</b>.</> },
-  { icon: Laptop, t: "macOS (Apple Silicon)", file: "ArtApp-macOS-AppleSilicon.zip", d: <>Para M1, M2, M3… Arraste o ArtApp para Aplicativos e, na primeira vez, abra com botão direito › Abrir.</> },
-  { icon: Laptop, t: "macOS (Intel)", file: "ArtApp-macOS-Intel.zip", d: <>Igual ao de cima, para Macs com processador Intel.</> },
+  { icon: Monitor, t: "Windows 10/11", file: "ArtApp-Setup.exe", d: <>Instalador: abra o <b>ArtApp-Setup.exe</b> (no aviso do SmartScreen: Mais informações › Executar assim mesmo). Instala sem pedir administrador, com atalho no menu Iniciar e desinstalador. Prefere sem instalar? Baixe o <a className="text-primary underline" href={`${LATEST}/ArtApp-Windows-x64.zip`}>.zip portátil</a>.</> },
+  { icon: Terminal, t: "Linux x64", file: "ArtApp-Linux-x64.tar.gz", d: <>Extraia e rode <b>./install.sh</b> (instala para você e põe no menu) ou só <b>./artapp</b>. Para remover: <b>uninstall.sh</b>.</> },
+  { icon: Laptop, t: "macOS (Apple Silicon)", file: "ArtApp-macOS-AppleSilicon.dmg", d: <>Para M1, M2, M3… Abra o .dmg, arraste o ArtApp para Aplicativos e, na primeira vez, abra com botão direito › Abrir. Também em <a className="text-primary underline" href={`${LATEST}/ArtApp-macOS-AppleSilicon.zip`}>.zip</a>.</> },
+  { icon: Laptop, t: "macOS (Intel)", file: "ArtApp-macOS-Intel.dmg", d: <>Igual ao de cima, para Macs com processador Intel. Também em <a className="text-primary underline" href={`${LATEST}/ArtApp-macOS-Intel.zip`}>.zip</a>.</> },
 ];
 
 const steps = [
