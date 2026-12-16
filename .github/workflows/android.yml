@@ -187,7 +187,10 @@ jobs:
           (cd dist && ditto -c -k --keepParent ArtApp.app ../${{ matrix.asset }})
           # Imagem de disco (.dmg) com o atalho para Aplicativos: abrir e arrastar para instalar.
           mkdir -p dmg && cp -R dist/ArtApp.app dmg/ && ln -s /Applications dmg/Aplicativos
-          hdiutil create -volname ArtApp -srcfolder dmg -ov -format UDZO "${{ matrix.dmg }}"
+          # Tamanho explícito: a estimativa automática do hdiutil às vezes fica curta ("No space
+          # left on device").
+          SIZE=$(( $(du -sm dmg | cut -f1) + 40 ))
+          hdiutil create -volname ArtApp -srcfolder dmg -fs HFS+ -size ${SIZE}m -ov -format UDZO "${{ matrix.dmg }}"
       - uses: actions/upload-artifact@v4
         with:
           name: desktop-${{ matrix.target }}
