@@ -126,7 +126,7 @@ pub fn browse_roots() -> Vec<(&'static str, PathBuf)> {
         roots.push(("Imagens", b.join("Pictures")));
         roots.push((
             if cfg!(target_os = "android") {
-                "Armazenamento"
+                "Armazenamento interno"
             } else {
                 "Pasta pessoal"
             },
@@ -134,6 +134,101 @@ pub fn browse_roots() -> Vec<(&'static str, PathBuf)> {
         ));
     }
     roots
+}
+
+/// Que lugar é (para o ícone no navegador de arquivos).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PlaceKind {
+    /// Disco (C:, D:…) ou cartão de memória.
+    Drive,
+    /// Pasta de nuvem sincronizada (Google Drive para computador, OneDrive, Dropbox…).
+    Cloud,
+}
+
+/// Mais lugares além de [`browse_roots`]: discos e cartões SD, e pastas de nuvem
+/// sincronizadas que existirem neste computador.
+pub fn extra_places() -> Vec<(String, PlaceKind, PathBuf)> {
+    let mut out: Vec<(String, PlaceKind, PathBuf)> = Vec::new();
+    #[cfg(target_os = "android")]
+    {
+        // Cartões SD e pendrives aparecem em /storage/XXXX-XXXX.
+        if let Ok(rd) = std::fs::read_dir("/storage") {
+            for e in rd.flatten() {
+                let name = e.file_name().to_string_lossy().into_owned();
+                if matches!(name.as_str(), "emulated" | "self") || !e.path().is_dir() {
+                    continue;
+                }
+                out.push(("Cartão SD".into(), PlaceKind::Drive, e.path()));
+            }
+        }
+    }
+    #[cfg(windows)]
+    {
+        for letter in b'C'..=b'Z' {
+            let root = PathBuf::from(format!("{}:\\", letter as char));
+            if !root.is_dir() {
+                continue;
+            }
+            // Google Drive para computador monta um disco com "Meu Drive" dentro.
+            let mut drive_found = false;
+            for my in ["Meu Drive", "My Drive"] {
+                let d = root.join(my);
+                if d.is_dir() {
+                    out.push(("Google Drive".into(), PlaceKind::Cloud, d));
+                    drive_found = true;
+                    break;
+                }
+            }
+            if !drive_found {
+                out.push((format!("Disco {}:", letter as char), PlaceKind::Drive, root));
+            }
+        }
+        for var in ["OneDrive", "OneDriveConsumer"] {
+            if let Some(d) = std::env::var_os(var).map(PathBuf::from)
+                && d.is_dir()
+                && !out.iter().any(|o| o.2 == d)
+            {
+                out.push(("OneDrive".into(), PlaceKind::Cloud, d));
+            }
+        }
+    }
+    #[cfg(not(any(windows, target_os = "android")))]
+    {
+        out.push(("Computador".into(), PlaceKind::Drive, PathBuf::from("/")));
+        if let Some(h) = home() {
+            // macOS: ~/Library/CloudStorage/GoogleDrive-conta/Meu Drive, OneDrive-…, Dropbox.
+            if let Ok(rd) = std::fs::read_dir(h.join("Library").join("CloudStorage")) {
+                for e in rd.flatten() {
+                    let name = e.file_name().to_string_lossy().into_owned();
+                    let p = e.path();
+                    if name.starts_with("GoogleDrive") {
+                        let my = ["Meu Drive", "My Drive"]
+                            .iter()
+                            .map(|m| p.join(m))
+                            .find(|d| d.is_dir())
+                            .unwrap_or(p);
+                        out.push(("Google Drive".into(), PlaceKind::Cloud, my));
+                    } else if name.starts_with("OneDrive") {
+                        out.push(("OneDrive".into(), PlaceKind::Cloud, p));
+                    } else if name.starts_with("Dropbox") {
+                        out.push(("Dropbox".into(), PlaceKind::Cloud, p));
+                    }
+                }
+            }
+            for (label, dir) in [
+                ("Google Drive", "Google Drive"),
+                ("Google Drive", "GoogleDrive"),
+                ("Dropbox", "Dropbox"),
+                ("OneDrive", "OneDrive"),
+            ] {
+                let d = h.join(dir);
+                if d.is_dir() && !out.iter().any(|o| o.0 == label) {
+                    out.push((label.into(), PlaceKind::Cloud, d));
+                }
+            }
+        }
+    }
+    out
 }
 
 /// O app pode ler arquivos de outros apps (ex.: um PSD baixado)? No desktop, sempre.
