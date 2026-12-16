@@ -145,6 +145,8 @@ pub struct Browser {
     image_use: ImageUse,
     /// Organizando a galeria: criando pilha, renomeando ou confirmando apagar.
     edit: Option<GalleryEdit>,
+    /// Atalhos (procurados uma vez: ver discos e nuvens a cada quadro seria lento).
+    places: Vec<Place>,
 }
 
 enum GalleryEdit {
@@ -231,6 +233,7 @@ impl Browser {
             thumbs: HashMap::new(),
             import,
             edit: None,
+            places: places(),
         };
         b.refresh();
         b
@@ -1032,15 +1035,498 @@ fn save_as_ui(app: &mut ArtApp, ctx: &egui::Context, name: &mut String, psd: boo
     open
 }
 
+/// Um lugar na fileira de atalhos do navegador (pasta do aparelho, disco, nuvem…).
+struct Place {
+    label: String,
+    glyph: char,
+    /// `None`: abre o seletor do Android (Google Drive e outras nuvens).
+    dir: Option<PathBuf>,
+}
+
+/// Os atalhos: Projetos, pastas comuns, armazenamento interno, discos e nuvem.
+fn places() -> Vec<Place> {
+    let mut out: Vec<Place> = platform::browse_roots()
+        .into_iter()
+        .map(|(label, dir)| Place {
+            glyph: match label {
+                "Projetos" => icon::BRUSH,
+                "Downloads" => icon::DOWNLOAD,
+                "Documentos" => icon::FILE_TEXT,
+                "Imagens" => icon::IMAGE,
+                "Armazenamento interno" => icon::SMARTPHONE,
+                _ => icon::HOUSE,
+            },
+            label: label.to_string(),
+            dir: Some(dir),
+        })
+        .collect();
+    for (label, kind, dir) in platform::extra_places() {
+        out.push(Place {
+            glyph: match kind {
+                platform::PlaceKind::Drive => icon::HARD_DRIVE,
+                platform::PlaceKind::Cloud => icon::CLOUD,
+            },
+            label,
+            dir: Some(dir),
+        });
+    }
+    if platform::docs::SUPPORTED {
+        // Seletor do Android: Google Drive, OneDrive, outras pastas e apps.
+        out.push(Place {
+            label: "Google Drive e nuvem".into(),
+            glyph: icon::CLOUD,
+            dir: None,
+        });
+    }
+    out
+}
+
+/// O caminho em pedaços clicáveis: o primeiro é o atalho que contém a pasta (ex.:
+/// "Armazenamento interno"), os outros são as pastas dentro dele.
+fn crumbs(places: &[Place], dir: &Path) -> Vec<(String, PathBuf)> {
+    let base = places
+        .iter()
+        .filter_map(|p| p.dir.as_ref().map(|d| (p, d)))
+        .filter(|(_, d)| dir.starts_with(d))
+        .max_by_key(|(_, d)| d.components().count());
+    let (mut out, rest) = match base {
+        Some((p, d)) => (
+            vec![(p.label.clone(), d.clone())],
+            dir.strip_prefix(d).unwrap_or(Path::new("")).to_path_buf(),
+        ),
+        None => (Vec::new(), dir.to_path_buf()),
+    };
+    let mut at = out.last().map(|c| c.1.clone()).unwrap_or_default();
+    for c in rest.components() {
+        at.push(c.as_os_str());
+        let label = match c {
+            std::path::Component::RootDir if out.is_empty() => "/".to_string(),
+            std::path::Component::RootDir => continue,
+            _ => c
+                .as_os_str()
+                .to_string_lossy()
+                .trim_end_matches('\\')
+                .to_string(),
+        };
+        out.push((label, at.clone()));
+    }
+    out
+}
+
+/// Botão de atalho: ícone grande com o nome embaixo.
+fn place_tile(ui: &mut egui::Ui, glyph: char, label: &str, selected: bool) -> egui::Response {
+    let size = Vec2::new(78.0, 66.0);
+    let (rect, resp) = ui.allocate_exact_size(size, egui::Sense::click());
+    let fill = if selected {
+        color::ACCENT
+    } else if resp.hovered() {
+        color::SURFACE_HOVER
+    } else {
+        color::SURFACE
+    };
+    let fg = if selected {
+        color::ON_ACCENT
+    } else {
+        color::TEXT
+    };
+    let p = ui.painter();
+    p.rect_filled(rect, 10.0, fill);
+    p.text(
+        rect.center_top() + Vec2::new(0.0, 22.0),
+        Align2::CENTER_CENTER,
+        glyph.to_string(),
+        crate::theme::icon_font(24.0),
+        fg,
+    );
+    let galley = ui.painter().layout(
+        label.to_string(),
+        egui::FontId::proportional(11.5),
+        fg,
+        rect.width() - 6.0,
+    );
+    // Nomes longos ("Armazenamento interno") quebram em duas linhas.
+    let pos = egui::pos2(rect.center().x - galley.size().x / 2.0, rect.top() + 38.0);
+    ui.painter().with_clip_rect(rect).galley(pos, galley, fg);
+    resp.on_hover_text(label)
+}
+
+/// Botão só de ícone (barra do navegador).
+fn icon_button(ui: &mut egui::Ui, glyph: char, enabled: bool, hint: &str) -> egui::Response {
+    ui.add_enabled(
+        enabled,
+        egui::Button::new(
+            RichText::new(glyph.to_string())
+                .font(crate::theme::icon_font(18.0))
+                .color(color::TEXT),
+        )
+        .min_size(Vec2::splat(34.0)),
+    )
+    .on_hover_text(hint)
+}
+
+/// Um item da pasta, copiado para desenhar sem segurar o `Browser`.
+#[derive(Clone)]
+struct Item {
+    path: PathBuf,
+    name: String,
+    is_dir: bool,
+    modified: Option<SystemTime>,
+    stack: Option<(usize, Option<PathBuf>)>,
+}
+
+impl Item {
+    /// Desenho mais recente de uma pilha, para servir de capa.
+    fn cover(&self) -> Option<PathBuf> {
+        match &self.stack {
+            Some((_, Some(p))) if kind_of(p) == Some(Kind::Project) => Some(p.clone()),
+            _ => None,
+        }
+    }
+
+    /// Texto pequeno embaixo do nome.
+    fn note(&self, thumb: Option<&RowThumb>) -> String {
+        match &self.stack {
+            Some((n, _)) => match n {
+                0 => "Pilha vazia".to_string(),
+                1 => "Pilha · 1 desenho".to_string(),
+                n => format!("Pilha · {n} desenhos"),
+            },
+            None if !self.is_dir => {
+                let when = time_ago(self.modified);
+                match thumb.map(|t| &t.note) {
+                    Some(n) if !n.is_empty() => format!("{when} · {n}"),
+                    _ => when,
+                }
+            }
+            None => "Pasta".to_string(),
+        }
+    }
+}
+
+/// Ícone de um item sem miniatura.
+fn item_glyph(b: &Browser, it: &Item) -> char {
+    if it.is_dir {
+        icon::FOLDER
+    } else if b.import && b.image_use == ImageUse::Brushes && !is_image(&it.path) {
+        icon::BRUSH
+    } else if b.import {
+        icon::IMAGE
+    } else {
+        icon::FILE
+    }
+}
+
+/// Desenha a miniatura (ou o ícone) de `it` dentro de `r`.
+fn paint_preview(ui: &egui::Ui, b: &Browser, it: &Item, thumb: Option<&RowThumb>, r: egui::Rect) {
+    let glyph_size = (r.height() * 0.5).clamp(22.0, 48.0);
+    match thumb {
+        Some(t) => {
+            let s = t.tex.size_vec2();
+            let k = (r.width() / s.x.max(1.0)).min(r.height() / s.y.max(1.0));
+            if t.on_dark {
+                ui.painter().rect_filled(r, 6.0, color::BACKDROP);
+            }
+            let img = egui::Rect::from_center_size(r.center(), s * k);
+            egui::Image::new((t.tex.id(), s * k))
+                .corner_radius(4.0)
+                .paint_at(ui, img);
+            if it.is_dir {
+                // Pilha: um cantinho de pasta sobre a capa.
+                ui.painter().text(
+                    r.right_bottom() - Vec2::new(3.0, 3.0),
+                    Align2::RIGHT_BOTTOM,
+                    icon::FOLDER_OPEN.to_string(),
+                    crate::theme::icon_font(18.0),
+                    color::ACCENT,
+                );
+            }
+        }
+        None => {
+            let tint = if it.is_dir {
+                color::ACCENT
+            } else {
+                color::TEXT_MUTED
+            };
+            ui.painter().text(
+                r.center(),
+                Align2::CENTER_CENTER,
+                item_glyph(b, it).to_string(),
+                crate::theme::icon_font(glyph_size),
+                tint,
+            );
+        }
+    }
+}
+
+/// Itens do menu de um desenho/pilha (botão "…" ou segurar o dedo).
+fn item_menu(
+    ui: &mut egui::Ui,
+    it: &Item,
+    targets: &[(String, PathBuf)],
+    op: &mut Option<GalleryOp>,
+) {
+    if ui.button("Renomear").clicked() {
+        let stem = if it.is_dir {
+            it.name.clone()
+        } else {
+            gallery::stem_of(&it.path)
+        };
+        *op = Some(GalleryOp::Begin(GalleryEdit::Rename(it.path.clone(), stem)));
+        ui.close();
+    }
+    if !it.is_dir {
+        if ui.button("Duplicar").clicked() {
+            *op = Some(GalleryOp::Duplicate(it.path.clone()));
+            ui.close();
+        }
+        let others: Vec<_> = targets.iter().filter(|t| t.1 != it.path).collect();
+        if !others.is_empty() {
+            ui.menu_button("Mover para", |ui| {
+                for (label, dir) in others {
+                    if ui.button(label).clicked() {
+                        *op = Some(GalleryOp::Move(it.path.clone(), dir.clone()));
+                        ui.close();
+                    }
+                }
+            });
+        }
+    }
+    let empty = it.stack.as_ref().is_none_or(|s| s.0 == 0);
+    if ui
+        .add_enabled(empty, egui::Button::new("Apagar…"))
+        .on_disabled_hover_text("Tire os desenhos da pilha antes de apagá-la.")
+        .clicked()
+    {
+        *op = Some(GalleryOp::Begin(GalleryEdit::Delete(it.path.clone())));
+        ui.close();
+    }
+}
+
+/// Só pastas de projetos têm menu (renomear, mover, apagar).
+fn has_menu(b: &Browser, it: &Item) -> bool {
+    !b.import && (it.stack.is_some() || kind_of(&it.path).is_some())
+}
+
+/// O que foi tocado na lista/grade.
+#[derive(Default)]
+struct Picked {
+    open_dir: Option<PathBuf>,
+    file: Option<PathBuf>,
+    op: Option<GalleryOp>,
+}
+
+impl Picked {
+    fn take(&mut self, it: &Item) {
+        if it.is_dir {
+            self.open_dir = Some(it.path.clone());
+        } else {
+            self.file = Some(it.path.clone());
+        }
+    }
+}
+
+/// Grade de ícones grandes: toque para abrir a pasta ou o arquivo.
+fn grid_view(
+    ui: &mut egui::Ui,
+    ctx: &egui::Context,
+    b: &mut Browser,
+    items: &[Item],
+    targets: &[(String, PathBuf)],
+    height: f32,
+    out: &mut Picked,
+) {
+    let gap = 8.0;
+    let avail = ui.available_width();
+    let min_cell = if platform::TOUCH_FIRST { 100.0 } else { 108.0 };
+    let cols = (((avail + gap) / (min_cell + gap)).floor() as usize).max(2);
+    let cell_w = ((avail - gap * (cols as f32 - 1.0)) / cols as f32).floor();
+    let wide = b.import && b.image_use == ImageUse::Brushes;
+    let pic_h = if wide { cell_w * 0.55 } else { cell_w * 0.8 };
+    let cell_h = pic_h + 40.0;
+    let rows = items.len().div_ceil(cols);
+    egui::ScrollArea::vertical()
+        .max_height(height)
+        .min_scrolled_height(height.min(rows as f32 * (cell_h + gap)))
+        .auto_shrink([false, true])
+        .show_rows(ui, cell_h + gap, rows, |ui, range| {
+            for row in range {
+                let (row_rect, _) =
+                    ui.allocate_exact_size(Vec2::new(avail, cell_h + gap), egui::Sense::hover());
+                for col in 0..cols {
+                    let Some(it) = items.get(row * cols + col) else {
+                        break;
+                    };
+                    let cell = egui::Rect::from_min_size(
+                        row_rect.min + Vec2::new(col as f32 * (cell_w + gap), 0.0),
+                        Vec2::new(cell_w, cell_h),
+                    );
+                    let id = ui.scope_id().with(("cell", &it.path));
+                    let resp = ui.interact(cell, id, egui::Sense::click());
+                    let hovered = resp.hovered() || resp.has_focus();
+                    ui.painter().rect_filled(
+                        cell,
+                        10.0,
+                        if hovered {
+                            color::SURFACE_HOVER
+                        } else {
+                            color::SURFACE
+                        },
+                    );
+                    let pic = egui::Rect::from_min_size(
+                        cell.min + Vec2::new(6.0, 6.0),
+                        Vec2::new(cell_w - 12.0, pic_h - 6.0),
+                    );
+                    let thumb = if it.is_dir {
+                        it.cover().and_then(|c| b.thumb(ctx, &c))
+                    } else {
+                        b.thumb(ctx, &it.path)
+                    };
+                    paint_preview(ui, b, it, thumb.as_ref(), pic);
+                    let text_w = cell_w - 12.0;
+                    let name = ui.painter().layout(
+                        it.name.clone(),
+                        egui::FontId::proportional(13.0),
+                        color::TEXT,
+                        f32::INFINITY,
+                    );
+                    let clip = egui::Rect::from_min_size(
+                        egui::pos2(cell.left() + 6.0, cell.top() + pic_h + 4.0),
+                        Vec2::new(text_w, 34.0),
+                    );
+                    let name_x = if name.size().x <= text_w {
+                        cell.center().x - name.size().x / 2.0
+                    } else {
+                        clip.left()
+                    };
+                    ui.painter().with_clip_rect(clip).galley(
+                        egui::pos2(name_x, clip.top()),
+                        name,
+                        color::TEXT,
+                    );
+                    let note = ui.painter().layout(
+                        it.note(thumb.as_ref()),
+                        egui::FontId::proportional(11.0),
+                        color::TEXT_MUTED,
+                        f32::INFINITY,
+                    );
+                    let note_x = if note.size().x <= text_w {
+                        cell.center().x - note.size().x / 2.0
+                    } else {
+                        clip.left()
+                    };
+                    ui.painter().with_clip_rect(clip).galley(
+                        egui::pos2(note_x, clip.top() + 17.0),
+                        note,
+                        color::TEXT_MUTED,
+                    );
+                    let resp = resp.on_hover_text(&it.name);
+                    if has_menu(b, it) {
+                        // Segurar o dedo (ou botão direito) também abre o menu.
+                        resp.context_menu(|ui| item_menu(ui, it, targets, &mut out.op));
+                        let mr = egui::Rect::from_min_size(
+                            egui::pos2(cell.right() - 34.0, cell.top() + 4.0),
+                            Vec2::splat(30.0),
+                        );
+                        ui.scope_builder(egui::UiBuilder::new().max_rect(mr), |ui| {
+                            ui.menu_button(
+                                RichText::new(icon::ELLIPSIS.to_string())
+                                    .font(crate::theme::icon_font(18.0))
+                                    .color(color::TEXT),
+                                |ui| item_menu(ui, it, targets, &mut out.op),
+                            );
+                        });
+                    }
+                    if resp.clicked() {
+                        out.take(it);
+                    }
+                }
+            }
+        });
+}
+
+/// Lista com miniatura pequena, nome e detalhes.
+fn list_view(
+    ui: &mut egui::Ui,
+    ctx: &egui::Context,
+    b: &mut Browser,
+    items: &[Item],
+    targets: &[(String, PathBuf)],
+    height: f32,
+    out: &mut Picked,
+) {
+    // Na importação a miniatura é maior (é ela que mostra qual arquivo é qual); pacotes
+    // de pincel mostram traços, que pedem uma caixa larga.
+    let side = if b.import { 72.0 } else { 56.0 };
+    let box_w = if b.import && b.image_use == ImageUse::Brushes {
+        side * 2.0
+    } else {
+        side
+    };
+    egui::ScrollArea::vertical()
+        .max_height(height)
+        .min_scrolled_height(height.min(items.len() as f32 * (side + 8.0)))
+        .auto_shrink([false, true])
+        .show(ui, |ui| {
+            for it in items {
+                // Só pede miniatura das linhas que aparecem (a lista pode ter centenas).
+                let probe = egui::Rect::from_min_size(ui.cursor().min, Vec2::new(box_w, side));
+                let thumb = if !ui.is_rect_visible(probe) {
+                    None
+                } else if it.is_dir {
+                    it.cover().and_then(|c| b.thumb(ctx, &c))
+                } else {
+                    b.thumb(ctx, &it.path)
+                };
+                let mut menu_rect = egui::Rect::NOTHING;
+                let row = ui.horizontal(|ui| {
+                    let (r, _) =
+                        ui.allocate_exact_size(Vec2::new(box_w, side), egui::Sense::hover());
+                    paint_preview(ui, b, it, thumb.as_ref(), r);
+                    ui.vertical(|ui| {
+                        ui.label(RichText::new(&it.name).size(15.0));
+                        ui.label(muted(it.note(thumb.as_ref())));
+                    });
+                    if has_menu(b, it) {
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            let r = ui.menu_button(
+                                RichText::new(icon::ELLIPSIS.to_string())
+                                    .font(crate::theme::icon_font(20.0))
+                                    .color(color::TEXT_MUTED),
+                                |ui| item_menu(ui, it, targets, &mut out.op),
+                            );
+                            menu_rect = r.response.rect;
+                        });
+                    }
+                });
+                let mut rect = row.response.rect;
+                if menu_rect.is_positive() {
+                    rect.max.x = menu_rect.min.x - 4.0;
+                }
+                let resp = ui.interact(
+                    rect,
+                    ui.scope_id().with(("open-row", &it.path)),
+                    egui::Sense::click(),
+                );
+                if has_menu(b, it) {
+                    resp.context_menu(|ui| item_menu(ui, it, targets, &mut out.op));
+                }
+                if resp.clicked() {
+                    out.take(it);
+                }
+            }
+        });
+}
+
 fn open_ui(app: &mut ArtApp, ctx: &egui::Context, b: &mut Browser) -> bool {
     let mut open = true;
-    let mut pick: Option<PathBuf> = None;
     let mut go_to: Option<PathBuf> = None;
-    let mut op: Option<GalleryOp> = None;
+    let mut picked = Picked::default();
     let mut elsewhere = false;
     let screen = ctx.content_rect();
-    let w = (screen.width() - 32.0).clamp(280.0, 520.0);
-    let h = (screen.height() - 140.0).clamp(220.0, 560.0);
+    let w = (screen.width() - 32.0).clamp(280.0, 720.0);
+    let h = (screen.height() - 260.0).clamp(180.0, 620.0);
+    let grid_id = egui::Id::unique("file-browser-grid");
+    let mut grid = ctx.data_mut(|d| *d.get_persisted_mut_or(grid_id, true));
     let title = match (b.import, b.image_use) {
         (false, _) => "Abrir",
         (true, ImageUse::Layer) => "Importar imagem",
@@ -1055,50 +1541,91 @@ fn open_ui(app: &mut ArtApp, ctx: &egui::Context, b: &mut Browser) -> bool {
     window(title).open(&mut open).show(ctx, |ui| {
         ui.set_width(w);
         ui.set_max_width(w);
-        if platform::docs::SUPPORTED {
-            // Seletor do Android: qualquer pasta, cartão SD, Google Drive, outras nuvens.
-            let r = ui
-                .add(
-                    egui::Button::new(
-                        RichText::new("Escolher de outro lugar (Drive, nuvem…)").strong(),
-                    )
-                    .min_size(Vec2::new(0.0, 36.0)),
-                )
-                .on_hover_text("Abre o seletor do Android: pastas, Google Drive, OneDrive…");
-            if r.clicked() {
-                elsewhere = true;
-            }
-        }
-        ui.horizontal_wrapped(|ui| {
-            for (label, dir) in platform::browse_roots() {
-                if ui.selectable_label(b.dir == dir, label).clicked() {
-                    go_to = Some(dir);
-                }
-            }
-        });
+        // Atalhos com ícones: pastas do aparelho, discos, Google Drive e outras nuvens.
+        egui::ScrollArea::horizontal()
+            .id_salt("places")
+            .auto_shrink([false, true])
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    for p in &b.places {
+                        let selected = p.dir.as_ref().is_some_and(|d| *d == b.dir);
+                        let r = place_tile(ui, p.glyph, &p.label, selected);
+                        if r.clicked() {
+                            match &p.dir {
+                                Some(d) => go_to = Some(d.clone()),
+                                None => elsewhere = true,
+                            }
+                        }
+                    }
+                });
+            });
+        ui.add_space(4.0);
+        // Caminho: cada pasta é um botão; a seta sobe uma pasta.
         ui.horizontal(|ui| {
             let up = b.dir.parent().map(Path::to_path_buf);
-            if ui
-                .add_enabled(up.is_some(), egui::Button::new("Pasta acima"))
-                .clicked()
-            {
+            if icon_button(ui, icon::ARROW_UP, up.is_some(), "Pasta acima").clicked() {
                 go_to = up;
             }
-            if !b.import
-                && ui
-                    .button("Nova pilha")
-                    .on_hover_text("Uma pasta para juntar desenhos")
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let (glyph, hint) = if grid {
+                    (icon::LIST, "Ver em lista")
+                } else {
+                    (icon::LAYOUT_GRID, "Ver em grade")
+                };
+                if icon_button(ui, glyph, true, hint).clicked() {
+                    grid = !grid;
+                }
+                if !b.import
+                    && icon_button(
+                        ui,
+                        icon::FOLDER_PLUS,
+                        true,
+                        "Nova pilha (pasta para juntar desenhos)",
+                    )
                     .clicked()
-            {
-                op = Some(GalleryOp::Begin(GalleryEdit::NewStack("Pilha".into())));
-            }
-            ui.add(egui::Label::new(muted(b.dir.display().to_string())).truncate());
+                {
+                    picked.op = Some(GalleryOp::Begin(GalleryEdit::NewStack("Pilha".into())));
+                }
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    egui::ScrollArea::horizontal()
+                        .id_salt("crumbs")
+                        .stick_to_right(true)
+                        .auto_shrink([false, true])
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 2.0;
+                                let crumbs = crumbs(&b.places, &b.dir);
+                                let last = crumbs.len().saturating_sub(1);
+                                for (i, (label, dir)) in crumbs.into_iter().enumerate() {
+                                    if i > 0 {
+                                        ui.label(
+                                            RichText::new(icon::CHEVRON_RIGHT.to_string())
+                                                .font(crate::theme::icon_font(14.0))
+                                                .color(color::TEXT_MUTED),
+                                        );
+                                    }
+                                    let text = if i == last {
+                                        RichText::new(label).strong().color(color::TEXT)
+                                    } else {
+                                        RichText::new(label).color(color::TEXT_MUTED)
+                                    };
+                                    if ui.add(egui::Button::new(text).frame(i == last)).clicked()
+                                        && i != last
+                                    {
+                                        go_to = Some(dir);
+                                    }
+                                }
+                            });
+                        });
+                });
+            });
         });
         if !b.shared_access {
             ui.horizontal_wrapped(|ui| {
                 ui.label(muted(
-                    "Para abrir PSDs de outras pastas (ex.: Downloads), o ArtApp precisa de acesso \
-                     aos arquivos.",
+                    "Para ver arquivos de outras pastas (ex.: Downloads), o ArtApp precisa de \
+                     acesso aos arquivos.",
                 ));
                 if ui.button("Permitir acesso").clicked()
                     && let Err(e) = platform::request_file_access()
@@ -1120,13 +1647,13 @@ fn open_ui(app: &mut ArtApp, ctx: &egui::Context, b: &mut Browser) -> bool {
                 GalleryEdit::NewStack(name) | GalleryEdit::Rename(_, name) => {
                     let r = ui.add(egui::TextEdit::singleline(name).desired_width(220.0));
                     if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                        op = Some(GalleryOp::Confirm);
+                        picked.op = Some(GalleryOp::Confirm);
                     }
                     if ui.button(RichText::new("OK").strong()).clicked() {
-                        op = Some(GalleryOp::Confirm);
+                        picked.op = Some(GalleryOp::Confirm);
                     }
                     if ui.button("Cancelar").clicked() {
-                        op = Some(GalleryOp::Cancel);
+                        picked.op = Some(GalleryOp::Cancel);
                     }
                 }
                 GalleryEdit::Delete(p) => {
@@ -1139,225 +1666,65 @@ fn open_ui(app: &mut ArtApp, ctx: &egui::Context, b: &mut Browser) -> bool {
                         .button(RichText::new("Apagar").strong().color(color::ACCENT))
                         .clicked()
                     {
-                        op = Some(GalleryOp::Confirm);
+                        picked.op = Some(GalleryOp::Confirm);
                     }
                     if ui.button("Cancelar").clicked() {
-                        op = Some(GalleryOp::Cancel);
+                        picked.op = Some(GalleryOp::Cancel);
                     }
                 }
             });
             ui.separator();
         }
-        egui::ScrollArea::vertical().max_height(h).show(ui, |ui| {
-            if b.entries.is_empty() {
-                ui.label(muted(if b.import && b.image_use == ImageUse::Swatches {
-                    "Nenhum arquivo de amostras (ASE, ACO) nesta pasta."
-                } else if b.import && b.image_use == ImageUse::Model {
-                    "Nenhum modelo 3D (.obj) nesta pasta."
-                } else if b.import && b.image_use == ImageUse::Brushes {
-                    "Nenhum pincel (.sut, .abr, .zip, .artbrushes) nem imagem nesta pasta. \
-                     Os baixados da internet ficam em Downloads."
-                } else if b.import {
-                    "Nenhuma imagem (PNG, JPEG, WebP, GIF, BMP) nesta pasta."
-                } else {
-                    "Nenhum projeto (.artapp) ou PSD nesta pasta."
-                }));
-            }
-            let entries: Vec<_> = b
-                .entries
-                .iter()
-                .map(|e| {
-                    (
-                        e.path.clone(),
-                        e.name.clone(),
-                        e.is_dir,
-                        e.modified,
-                        e.stack.clone(),
-                    )
-                })
-                .collect();
-            // Para onde dá para mover um desenho: as pilhas daqui e, dentro de uma pilha, a
-            // pasta de cima.
-            let mut targets: Vec<(String, PathBuf)> = entries
-                .iter()
-                .filter(|e| e.2)
-                .map(|e| (e.1.clone(), e.0.clone()))
-                .collect();
-            if b.dir != platform::projects_dir()
-                && let Some(up) = b.dir.parent()
-            {
-                targets.push(("Fora da pilha".into(), up.to_path_buf()));
-            }
-            // Na importação a miniatura é maior (é ela que mostra qual arquivo é qual); pacotes
-            // de pincel mostram traços, que pedem uma caixa larga.
-            let side = if b.import { 72.0 } else { 56.0 };
-            let box_w = if b.import && b.image_use == ImageUse::Brushes {
-                side * 2.0
+        if b.entries.is_empty() {
+            ui.label(muted(if !b.dir.is_dir() {
+                "Esta pasta não existe ou não pode ser lida."
+            } else if b.import && b.image_use == ImageUse::Swatches {
+                "Nenhum arquivo de amostras (ASE, ACO) nesta pasta."
+            } else if b.import && b.image_use == ImageUse::Model {
+                "Nenhum modelo 3D (.obj) nesta pasta."
+            } else if b.import && b.image_use == ImageUse::Brushes {
+                "Nenhum pincel (.sut, .abr, .zip, .artbrushes) nem imagem nesta pasta. \
+                 Os baixados da internet ficam em Downloads."
+            } else if b.import {
+                "Nenhuma imagem (PNG, JPEG, WebP, GIF, BMP) nesta pasta."
             } else {
-                side
-            };
-            for (path, name, is_dir, modified, stack) in entries {
-                let cover = match &stack {
-                    Some((_, Some(p))) if kind_of(p) == Some(Kind::Project) => Some(p.clone()),
-                    _ => None,
-                };
-                // Só pede miniatura das linhas que aparecem (a lista pode ter centenas).
-                let probe = egui::Rect::from_min_size(ui.cursor().min, Vec2::new(box_w, side));
-                let thumb = if !ui.is_rect_visible(probe) {
-                    None
-                } else if !is_dir {
-                    b.thumb(ctx, &path)
-                } else if let Some(c) = &cover {
-                    b.thumb(ctx, c)
-                } else {
-                    None
-                };
-                let mut menu_rect = egui::Rect::NOTHING;
-                let row = ui.horizontal(|ui| {
-                    match &thumb {
-                        Some(t) => {
-                            let s = t.tex.size_vec2();
-                            let k = (box_w / s.x.max(1.0)).min(side / s.y.max(1.0));
-                            let (r, _) = ui
-                                .allocate_exact_size(Vec2::new(box_w, side), egui::Sense::hover());
-                            if t.on_dark {
-                                ui.painter().rect_filled(r, 6.0, color::BACKDROP);
-                            }
-                            let img = egui::Rect::from_center_size(r.center(), s * k);
-                            egui::Image::new((t.tex.id(), s * k)).paint_at(ui, img);
-                            if is_dir {
-                                // Pilha: um cantinho de pasta sobre a capa.
-                                ui.painter().text(
-                                    r.right_bottom() - Vec2::new(2.0, 2.0),
-                                    Align2::RIGHT_BOTTOM,
-                                    icon::FOLDER_OPEN.to_string(),
-                                    crate::theme::icon_font(18.0),
-                                    color::ACCENT,
-                                );
-                            }
-                        }
-                        None => {
-                            let glyph = if is_dir {
-                                icon::FOLDER_OPEN
-                            } else if b.import
-                                && b.image_use == ImageUse::Brushes
-                                && !is_image(&path)
-                            {
-                                icon::BRUSH
-                            } else {
-                                icon::IMAGE
-                            };
-                            ui.add_sized(
-                                [box_w, side],
-                                egui::Label::new(
-                                    RichText::new(glyph.to_string())
-                                        .font(crate::theme::icon_font(26.0))
-                                        .color(color::TEXT_MUTED),
-                                ),
-                            );
-                        }
-                    }
-                    ui.vertical(|ui| {
-                        ui.label(RichText::new(&name).size(15.0));
-                        match &stack {
-                            Some((n, _)) => {
-                                ui.label(muted(match n {
-                                    0 => "Pilha vazia".to_string(),
-                                    1 => "Pilha · 1 desenho".to_string(),
-                                    n => format!("Pilha · {n} desenhos"),
-                                }));
-                            }
-                            None if !is_dir => {
-                                let when = time_ago(modified);
-                                ui.label(muted(match thumb.as_ref().map(|t| &t.note) {
-                                    Some(n) if !n.is_empty() => format!("{when} · {n}"),
-                                    _ => when,
-                                }));
-                            }
-                            None => {}
-                        }
-                    });
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if b.import {
-                            return;
-                        }
-                        let r = ui.menu_button(
-                            RichText::new(icon::ELLIPSIS.to_string())
-                                .font(crate::theme::icon_font(20.0))
-                                .color(color::TEXT_MUTED),
-                            |ui| {
-                                if ui.button("Renomear").clicked() {
-                                    let stem = if is_dir {
-                                        name.clone()
-                                    } else {
-                                        gallery::stem_of(&path)
-                                    };
-                                    op = Some(GalleryOp::Begin(GalleryEdit::Rename(
-                                        path.clone(),
-                                        stem,
-                                    )));
-                                    ui.close();
-                                }
-                                if !is_dir {
-                                    if ui.button("Duplicar").clicked() {
-                                        op = Some(GalleryOp::Duplicate(path.clone()));
-                                        ui.close();
-                                    }
-                                    let others: Vec<_> =
-                                        targets.iter().filter(|t| t.1 != path).collect();
-                                    if !others.is_empty() {
-                                        ui.menu_button("Mover para", |ui| {
-                                            for (label, dir) in others {
-                                                if ui.button(label).clicked() {
-                                                    op = Some(GalleryOp::Move(
-                                                        path.clone(),
-                                                        dir.clone(),
-                                                    ));
-                                                    ui.close();
-                                                }
-                                            }
-                                        });
-                                    }
-                                }
-                                let empty = stack.as_ref().is_none_or(|s| s.0 == 0);
-                                if ui
-                                    .add_enabled(empty, egui::Button::new("Apagar…"))
-                                    .on_disabled_hover_text(
-                                        "Tire os desenhos da pilha antes de apagá-la.",
-                                    )
-                                    .clicked()
-                                {
-                                    op = Some(GalleryOp::Begin(GalleryEdit::Delete(path.clone())));
-                                    ui.close();
-                                }
-                            },
-                        );
-                        menu_rect = r.response.rect;
-                    });
-                });
-                let mut rect = row.response.rect;
-                if menu_rect.is_positive() {
-                    rect.max.x = menu_rect.min.x - 4.0;
-                }
-                let resp = ui.interact(
-                    rect,
-                    ui.scope_id().with(("open-row", &path)),
-                    egui::Sense::click(),
-                );
-                if resp.clicked() {
-                    if is_dir {
-                        go_to = Some(path);
-                    } else {
-                        pick = Some(path);
-                    }
-                }
-            }
-        });
+                "Nenhum projeto (.artapp) ou PSD nesta pasta."
+            }));
+        }
+        let items: Vec<Item> = b
+            .entries
+            .iter()
+            .map(|e| Item {
+                path: e.path.clone(),
+                name: e.name.clone(),
+                is_dir: e.is_dir,
+                modified: e.modified,
+                stack: e.stack.clone(),
+            })
+            .collect();
+        // Para onde dá para mover um desenho: as pilhas daqui e, dentro de uma pilha, a
+        // pasta de cima.
+        let mut targets: Vec<(String, PathBuf)> = items
+            .iter()
+            .filter(|e| e.is_dir)
+            .map(|e| (e.name.clone(), e.path.clone()))
+            .collect();
+        if b.dir != platform::projects_dir()
+            && let Some(up) = b.dir.parent()
+        {
+            targets.push(("Fora da pilha".into(), up.to_path_buf()));
+        }
+        if grid {
+            grid_view(ui, ctx, b, &items, &targets, h, &mut picked);
+        } else {
+            list_view(ui, ctx, b, &items, &targets, h, &mut picked);
+        }
     });
-    if let Some(op) = op {
+    ctx.data_mut(|d| d.insert_persisted(grid_id, grid));
+    if let Some(op) = picked.op {
         gallery_op(app, b, op);
     }
-    if let Some(dir) = go_to {
+    if let Some(dir) = go_to.or(picked.open_dir) {
         let image_use = b.image_use;
         *b = Browser::with_mode(dir, b.import);
         if image_use != ImageUse::Layer {
@@ -1373,7 +1740,7 @@ fn open_ui(app: &mut ArtApp, ctx: &egui::Context, b: &mut Browser) -> bool {
         });
         return false;
     }
-    if let Some(path) = pick {
+    if let Some(path) = picked.file {
         if b.import {
             app.use_picked_file(b.image_use, &path);
         } else {
@@ -1448,5 +1815,28 @@ mod tests {
         assert_eq!(clean_name("  meu/desenho: 1 "), "meu-desenho- 1");
         assert_eq!(clean_name("..."), "Desenho");
         assert_eq!(clean_name("Gato"), "Gato");
+    }
+
+    #[test]
+    fn crumbs_start_at_the_place() {
+        let places = vec![
+            Place {
+                label: "Computador".into(),
+                glyph: icon::HARD_DRIVE,
+                dir: Some(PathBuf::from("/")),
+            },
+            Place {
+                label: "Armazenamento interno".into(),
+                glyph: icon::SMARTPHONE,
+                dir: Some(PathBuf::from("/storage/emulated/0")),
+            },
+        ];
+        let c = crumbs(&places, Path::new("/storage/emulated/0/Documents/ArtApp"));
+        let labels: Vec<_> = c.iter().map(|c| c.0.as_str()).collect();
+        assert_eq!(labels, ["Armazenamento interno", "Documents", "ArtApp"]);
+        assert_eq!(c[1].1, PathBuf::from("/storage/emulated/0/Documents"));
+        let c = crumbs(&places, Path::new("/storage/x"));
+        let labels: Vec<_> = c.iter().map(|c| c.0.as_str()).collect();
+        assert_eq!(labels, ["Computador", "storage", "x"]);
     }
 }

@@ -127,6 +127,18 @@ pub mod icon {
     /// Lata de spray (desenhada para o ArtApp, no estilo do Lucide).
     pub const SPRAY: char = '\u{e903}';
     pub const BEZIER: char = '\u{e38f}';
+    pub const CLOUD: char = '\u{e088}';
+    pub const HARD_DRIVE: char = '\u{e0ed}';
+    pub const HOUSE: char = '\u{e0f5}';
+    pub const DOWNLOAD: char = '\u{e0b2}';
+    pub const FILE_TEXT: char = '\u{e0cc}';
+    pub const CHEVRON_RIGHT: char = '\u{e06f}';
+    pub const ARROW_UP: char = '\u{e04a}';
+    pub const FOLDER: char = '\u{e0d7}';
+    pub const LAYOUT_GRID: char = '\u{e0ff}';
+    pub const LIST: char = '\u{e106}';
+    pub const SMARTPHONE: char = '\u{e163}';
+    pub const FILE: char = '\u{e0c0}';
 }
 
 const ICON_FONT: &[u8] = include_bytes!("../../../assets/fonts/lucide-artapp.ttf");
