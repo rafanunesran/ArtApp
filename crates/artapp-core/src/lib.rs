@@ -27,6 +27,7 @@ pub mod file_thumb;
 pub mod fill;
 pub mod folders;
 pub mod frames;
+pub mod fsx;
 pub mod heal;
 pub mod history;
 pub mod layer_batch;

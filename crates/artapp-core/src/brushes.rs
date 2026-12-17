@@ -781,7 +781,7 @@ pub fn folders(brushes: &[BrushEntry]) -> Vec<String> {
 
 /// Lê os pincéis salvos pelo usuário (lista vazia se o arquivo não existe ou não abre).
 pub fn load_custom(path: &std::path::Path) -> Vec<BrushEntry> {
-    std::fs::read(path)
+    crate::fsx::read(path)
         .ok()
         .and_then(|b| serde_json::from_slice::<Vec<BrushEntry>>(&b).ok())
         .unwrap_or_default()

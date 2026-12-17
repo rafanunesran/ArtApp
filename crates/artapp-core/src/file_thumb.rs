@@ -57,7 +57,7 @@ pub fn make(path: &Path) -> Option<Thumb> {
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
-    let bytes = std::fs::read(path).ok()?;
+    let bytes = crate::fsx::read(path).ok()?;
     from_bytes(&name, &ext, &bytes)
 }
 

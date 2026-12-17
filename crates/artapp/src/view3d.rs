@@ -328,7 +328,7 @@ impl ArtApp {
     /// Abre um modelo OBJ para pintar: tela nova com a textura do `.mtl` (se houver) ou
     /// quadrada e branca.
     pub fn open_model(&mut self, path: &std::path::Path) {
-        let text = match std::fs::read(path) {
+        let text = match artapp_core::fsx::read(path) {
             Ok(b) => String::from_utf8_lossy(&b).into_owned(),
             Err(e) => {
                 self.status = format!("Não foi possível abrir o modelo: {e}");
@@ -353,7 +353,7 @@ impl ArtApp {
             .and_then(|mtl| model3d::mtl_texture(&mtl))
             .map(|t| dir.join(t))
             .and_then(|p| {
-                std::fs::read(&p)
+                artapp_core::fsx::read(&p)
                     .ok()
                     .and_then(|b| artapp_core::edit::decode_image(&b).ok())
             });

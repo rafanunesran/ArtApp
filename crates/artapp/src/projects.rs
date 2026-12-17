@@ -466,7 +466,7 @@ impl ArtApp {
 
     /// Abre a imagem na janela de referência.
     pub fn open_reference(&mut self, path: &Path) {
-        match std::fs::read(path)
+        match artapp_core::fsx::read(path)
             .map_err(|e| e.to_string())
             .and_then(|b| artapp_core::edit::decode_image(&b))
         {
@@ -479,7 +479,7 @@ impl ArtApp {
 
     /// Importa um arquivo ASE ou ACO como conjunto de cores.
     pub fn import_swatches(&mut self, path: &Path) {
-        match std::fs::read(path)
+        match artapp_core::fsx::read(path)
             .map_err(|e| e.to_string())
             .and_then(|b| artapp_core::palette::read_swatches(&b))
         {
@@ -498,7 +498,7 @@ impl ArtApp {
         let name = path
             .file_name()
             .map_or_else(String::new, |s| s.to_string_lossy().into_owned());
-        let res = std::fs::read(path)
+        let res = artapp_core::fsx::read(path)
             .map_err(|e| e.to_string())
             .and_then(|b| artapp_core::brushes::import(&name, &b));
         match res {
@@ -533,7 +533,7 @@ impl ArtApp {
 
     /// Soma uma imagem às pontas do pincel atual (escuro ou opaco = tinta).
     pub fn add_extra_tip_image(&mut self, path: &Path) {
-        match std::fs::read(path)
+        match artapp_core::fsx::read(path)
             .map_err(|e| e.to_string())
             .and_then(|b| artapp_core::brushes::tip_from_image(&b))
         {
@@ -594,7 +594,7 @@ impl ArtApp {
 
     /// Cria um conjunto de cores com as cores principais da imagem.
     pub fn palette_from_image(&mut self, path: &Path) {
-        let res = std::fs::read(path)
+        let res = artapp_core::fsx::read(path)
             .map_err(|e| e.to_string())
             .and_then(|b| artapp_core::edit::decode_image(&b));
         let (_, _, px) = match res {
@@ -617,7 +617,7 @@ impl ArtApp {
 
     /// Lê a imagem e põe numa camada nova, no centro da tela.
     pub fn import_image(&mut self, path: &Path) {
-        let res = std::fs::read(path)
+        let res = artapp_core::fsx::read(path)
             .map_err(|e| e.to_string())
             .and_then(|b| artapp_core::edit::decode_image(&b));
         match res {
@@ -723,7 +723,7 @@ impl ArtApp {
         let (tx, rx) = channel();
         let src = path.clone();
         std::thread::spawn(move || {
-            let res = std::fs::read(&src)
+            let res = artapp_core::fsx::read(&src)
                 .map_err(|e| e.to_string())
                 .and_then(|bytes| {
                     if project::sniff(&bytes) {
