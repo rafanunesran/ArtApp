@@ -112,6 +112,10 @@ jobs:
   desktop:
     name: Desktop (${{ matrix.name }})
     runs-on: ${{ matrix.os }}
+    env:
+      # O build entra no programa: liga a atualização interna (desktop_update.rs), que compara
+      # com o número da última release.
+      ARTAPP_VERSION_CODE: ${{ github.run_number }}
     strategy:
       fail-fast: false
       matrix:
@@ -120,19 +124,24 @@ jobs:
             os: windows-latest
             target: x86_64-pc-windows-msvc
             asset: ArtApp-Windows-x64.zip
+            update: ArtApp-Windows-x64-update.tar.gz
           - name: Linux
             os: ubuntu-22.04
             target: x86_64-unknown-linux-gnu
             asset: ArtApp-Linux-x64.tar.gz
+            # O próprio pacote do site já serve para a atualização interna.
+            update: ''
           - name: macOS Apple Silicon
             os: macos-latest
             target: aarch64-apple-darwin
             asset: ArtApp-macOS-AppleSilicon.zip
+            update: ArtApp-macOS-AppleSilicon-update.tar.gz
             dmg: ArtApp-macOS-AppleSilicon.dmg
           - name: macOS Intel
             os: macos-latest
             target: x86_64-apple-darwin
             asset: ArtApp-macOS-Intel.zip
+            update: ArtApp-macOS-Intel-update.tar.gz
             dmg: ArtApp-macOS-Intel.dmg
     steps:
       - uses: actions/checkout@v4
@@ -154,6 +163,8 @@ jobs:
           New-Item -ItemType Directory -Force dist/ArtApp | Out-Null
           Copy-Item target/${{ matrix.target }}/release/artapp.exe dist/ArtApp/ArtApp.exe
           Compress-Archive -Path dist/ArtApp -DestinationPath ${{ matrix.asset }}
+          # Pacote da atualização interna (o app abre .tar.gz).
+          tar -C dist -czf ${{ matrix.update }} ArtApp
       - name: Instalador (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
@@ -185,6 +196,8 @@ jobs:
           # Assinatura ad-hoc: sem ela o macOS em Apple Silicon recusa abrir o app.
           codesign --force --deep -s - dist/ArtApp.app
           (cd dist && ditto -c -k --keepParent ArtApp.app ../${{ matrix.asset }})
+          # Pacote da atualização interna: o .app inteiro, para a assinatura continuar valendo.
+          tar -C dist -czf ${{ matrix.update }} ArtApp.app
           # Imagem de disco (.dmg) com o atalho para Aplicativos: abrir e arrastar para instalar.
           mkdir -p dmg && cp -R dist/ArtApp.app dmg/ && ln -s /Applications dmg/Aplicativos
           # Tamanho explícito: a estimativa automática do hdiutil às vezes fica curta ("No space
@@ -196,6 +209,7 @@ jobs:
           name: desktop-${{ matrix.target }}
           path: |
             ${{ matrix.asset }}
+            ${{ matrix.update || matrix.asset }}
             ArtApp-Setup.exe
             ${{ matrix.dmg || matrix.asset }}
           if-no-files-found: error
