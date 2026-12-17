@@ -187,8 +187,14 @@ pub fn install(package: &Path) -> Result<(), String> {
             .parent()
             .map_or_else(String::new, |d| d.display().to_string());
         format!(
-            "{e}. Se o ArtApp está numa pasta protegida ({dir}), mova a pasta dele para outro \
-             lugar (ex.: Documentos) ou baixe a versão nova no site."
+            "{e}. Se o ArtApp está numa pasta protegida ({dir}), {}",
+            if cfg!(windows) {
+                "instale pelo ArtApp-Setup.exe do site (ele instala numa pasta sua, que a \
+                 atualização consegue trocar) ou mova a pasta do ArtApp para outro lugar."
+            } else {
+                "mova a pasta dele para outro lugar (ex.: Documentos) ou baixe a versão nova no \
+                 site."
+            }
         )
     })?;
     let _ = std::fs::remove_file(package);

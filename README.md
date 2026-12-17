@@ -108,10 +108,11 @@ A mesma release traz as versões para computador:
 
 | Sistema | Arquivo | Como abrir |
 |---|---|---|
-| Windows 10/11 | `ArtApp-Windows-x64.zip` | Extraia e abra `ArtApp.exe` (no aviso do SmartScreen: "Mais informações › Executar assim mesmo"). |
-| Linux x64 | `ArtApp-Linux-x64.tar.gz` | Extraia e rode `./install.sh` (põe no menu) ou `./artapp`. |
-| macOS (M1/M2/M3…) | `ArtApp-macOS-AppleSilicon.zip` | Extraia, arraste `ArtApp.app` para Aplicativos e abra com botão direito › Abrir na primeira vez. |
-| macOS Intel | `ArtApp-macOS-Intel.zip` | Igual ao de cima. |
+| Windows 10/11 | `ArtApp-Setup.exe` | Instalador: instala só para você em `%LOCALAPPDATA%\Programs\ArtApp` (sem administrador), com atalho no menu Iniciar (e na área de trabalho, se quiser) e desinstalador em Configurações › Apps. No aviso do SmartScreen: "Mais informações › Executar assim mesmo". |
+| Windows (portátil) | `ArtApp-Windows-x64.zip` | Extraia e abra `ArtApp.exe`, sem instalar. |
+| Linux x64 | `ArtApp-Linux-x64.tar.gz` | Extraia e rode `./install.sh` (instala em `~/.local/bin` e põe no menu; para remover, `~/.local/share/artapp/uninstall.sh`) ou só `./artapp`. |
+| macOS (M1/M2/M3…) | `ArtApp-macOS-AppleSilicon.dmg` (ou `.zip`) | Abra, arraste `ArtApp.app` para Aplicativos e abra com botão direito › Abrir na primeira vez. |
+| macOS Intel | `ArtApp-macOS-Intel.dmg` (ou `.zip`) | Igual ao de cima. |
 
 Os apps de computador ainda não têm assinatura paga (Microsoft/Apple), por isso o aviso na
 primeira abertura.

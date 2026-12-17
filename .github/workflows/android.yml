@@ -107,8 +107,8 @@ jobs:
           path: hot/*
           if-no-files-found: error
 
-  # Versões para computador: Windows (.zip com o .exe), Linux (.tar.gz com instalador) e macOS
-  # (.zip com o ArtApp.app, Apple Silicon e Intel).
+  # Versões para computador: Windows (instalador ArtApp-Setup.exe e .zip portátil), Linux (.tar.gz
+  # com install.sh/uninstall.sh) e macOS (.dmg e .zip com o ArtApp.app, Apple Silicon e Intel).
   desktop:
     name: Desktop (${{ matrix.name }})
     runs-on: ${{ matrix.os }}
@@ -136,11 +136,13 @@ jobs:
             target: aarch64-apple-darwin
             asset: ArtApp-macOS-AppleSilicon.zip
             update: ArtApp-macOS-AppleSilicon-update.tar.gz
+            dmg: ArtApp-macOS-AppleSilicon.dmg
           - name: macOS Intel
             os: macos-latest
             target: x86_64-apple-darwin
             asset: ArtApp-macOS-Intel.zip
             update: ArtApp-macOS-Intel-update.tar.gz
+            dmg: ArtApp-macOS-Intel.dmg
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -163,11 +165,25 @@ jobs:
           Compress-Archive -Path dist/ArtApp -DestinationPath ${{ matrix.asset }}
           # Pacote da atualização interna (o app abre .tar.gz).
           tar -C dist -czf ${{ matrix.update }} ArtApp
+      - name: Instalador (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          # ArtApp-Setup.exe: instala por usuário em %LOCALAPPDATA%\Programs\ArtApp (sem
+          # administrador), com atalhos e desinstalador. Veja packaging/windows/ArtApp.iss.
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) {
+            choco install innosetup -y --no-progress
+          }
+          $version = (Select-String -Path android/app/build.gradle.kts -Pattern 'versionName = "(.*)"').Matches[0].Groups[1].Value
+          & $iscc "/DAppVersion=$version" "/DSourceDir=$PWD\dist\ArtApp" "/DOutputDir=$PWD" packaging/windows/ArtApp.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Get-Item ArtApp-Setup.exe
       - name: Empacotar (Linux)
         if: runner.os == 'Linux'
         run: |
           mkdir -p dist/ArtApp
-          cp target/${{ matrix.target }}/release/artapp packaging/linux/artapp.desktop packaging/linux/install.sh dist/ArtApp/
+          cp target/${{ matrix.target }}/release/artapp packaging/linux/artapp.desktop packaging/linux/install.sh packaging/linux/uninstall.sh dist/ArtApp/
           tar -C dist -czf ${{ matrix.asset }} ArtApp
       - name: Empacotar (macOS)
         if: runner.os == 'macOS'
@@ -182,12 +198,20 @@ jobs:
           (cd dist && ditto -c -k --keepParent ArtApp.app ../${{ matrix.asset }})
           # Pacote da atualização interna: o .app inteiro, para a assinatura continuar valendo.
           tar -C dist -czf ${{ matrix.update }} ArtApp.app
+          # Imagem de disco (.dmg) com o atalho para Aplicativos: abrir e arrastar para instalar.
+          mkdir -p dmg && cp -R dist/ArtApp.app dmg/ && ln -s /Applications dmg/Aplicativos
+          # Tamanho explícito: a estimativa automática do hdiutil às vezes fica curta ("No space
+          # left on device").
+          SIZE=$(( $(du -sm dmg | cut -f1) + 40 ))
+          hdiutil create -volname ArtApp -srcfolder dmg -fs HFS+ -size ${SIZE}m -ov -format UDZO "${{ matrix.dmg }}"
       - uses: actions/upload-artifact@v4
         with:
           name: desktop-${{ matrix.target }}
           path: |
             ${{ matrix.asset }}
             ${{ matrix.update || matrix.asset }}
+            ArtApp-Setup.exe
+            ${{ matrix.dmg || matrix.asset }}
           if-no-files-found: error
 
   # Cada push na main que passa nos testes vira uma release pública com o APK, para que o
