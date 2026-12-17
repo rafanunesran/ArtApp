@@ -496,6 +496,22 @@ pub fn verify(bytes: &[u8]) -> Result<(), String> {
 
 /// A miniatura de um projeto no disco (PNG), lendo só o começo do arquivo.
 pub fn read_preview(path: &Path) -> Option<Vec<u8>> {
+    // Discos virtuais/nuvem podem recusar a leitura em sequência: aí lê o arquivo
+    // inteiro pelo caminho alternativo.
+    read_preview_streamed(path).or_else(|| preview_from_bytes(&crate::fsx::read(path).ok()?))
+}
+
+/// A miniatura de um projeto já na memória.
+fn preview_from_bytes(bytes: &[u8]) -> Option<Vec<u8>> {
+    let (_, len) = header(bytes).ok()?;
+    let json = bytes.get(HEADER_LEN..HEADER_LEN.checked_add(len)?)?;
+    let m: Manifest = serde_json::from_slice(json).ok()?;
+    let b = m.preview?;
+    let data = bytes.get(HEADER_LEN + len..)?;
+    slice(data, &b).ok().map(<[u8]>::to_vec)
+}
+
+fn read_preview_streamed(path: &Path) -> Option<Vec<u8>> {
     let mut f = std::fs::File::open(path).ok()?;
     let mut h = [0u8; HEADER_LEN];
     f.read_exact(&mut h).ok()?;

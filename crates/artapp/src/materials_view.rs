@@ -73,7 +73,7 @@ impl MaterialsState {
                     let png = project::read_preview(path)?;
                     project::decode_rgba(&png).ok()?
                 } else {
-                    let bytes = std::fs::read(path).ok()?;
+                    let bytes = artapp_core::fsx::read(path).ok()?;
                     artapp_core::edit::decode_image(&bytes).ok()?
                 };
                 let img = egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &px);
@@ -119,7 +119,7 @@ impl ArtApp {
             self.import_image(path);
             return;
         }
-        let res = std::fs::read(path)
+        let res = artapp_core::fsx::read(path)
             .map_err(|e| e.to_string())
             .and_then(|b| materials::decode(&b));
         match res {

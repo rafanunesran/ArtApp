@@ -273,7 +273,7 @@ pub(crate) fn latest_working_backup(
         let Ok(path) = dest.fetch(&e.name) else {
             continue;
         };
-        let ok = std::fs::read(&path)
+        let ok = artapp_core::fsx::read(&path)
             .map_err(|e| e.to_string())
             .and_then(|b| project::verify(&b))
             .is_ok();
@@ -429,7 +429,7 @@ impl ArtApp {
         let dest = self.backup.dest.clone();
         let (tx, rx) = channel();
         std::thread::spawn(move || {
-            let r = std::fs::read(&path)
+            let r = artapp_core::fsx::read(&path)
                 .map_err(|e| format!("{}: {e}", path.display()))
                 .and_then(|bytes| {
                     // Só substitui a cópia anterior se o arquivo salvo abre direito.
