@@ -112,6 +112,10 @@ jobs:
   desktop:
     name: Desktop (${{ matrix.name }})
     runs-on: ${{ matrix.os }}
+    env:
+      # O build entra no programa: liga a atualização interna (desktop_update.rs), que compara
+      # com o número da última release.
+      ARTAPP_VERSION_CODE: ${{ github.run_number }}
     strategy:
       fail-fast: false
       matrix:
@@ -120,18 +124,23 @@ jobs:
             os: windows-latest
             target: x86_64-pc-windows-msvc
             asset: ArtApp-Windows-x64.zip
+            update: ArtApp-Windows-x64-update.tar.gz
           - name: Linux
             os: ubuntu-22.04
             target: x86_64-unknown-linux-gnu
             asset: ArtApp-Linux-x64.tar.gz
+            # O próprio pacote do site já serve para a atualização interna.
+            update: ''
           - name: macOS Apple Silicon
             os: macos-latest
             target: aarch64-apple-darwin
             asset: ArtApp-macOS-AppleSilicon.zip
+            update: ArtApp-macOS-AppleSilicon-update.tar.gz
           - name: macOS Intel
             os: macos-latest
             target: x86_64-apple-darwin
             asset: ArtApp-macOS-Intel.zip
+            update: ArtApp-macOS-Intel-update.tar.gz
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -152,6 +161,8 @@ jobs:
           New-Item -ItemType Directory -Force dist/ArtApp | Out-Null
           Copy-Item target/${{ matrix.target }}/release/artapp.exe dist/ArtApp/ArtApp.exe
           Compress-Archive -Path dist/ArtApp -DestinationPath ${{ matrix.asset }}
+          # Pacote da atualização interna (o app abre .tar.gz).
+          tar -C dist -czf ${{ matrix.update }} ArtApp
       - name: Empacotar (Linux)
         if: runner.os == 'Linux'
         run: |
@@ -169,10 +180,14 @@ jobs:
           # Assinatura ad-hoc: sem ela o macOS em Apple Silicon recusa abrir o app.
           codesign --force --deep -s - dist/ArtApp.app
           (cd dist && ditto -c -k --keepParent ArtApp.app ../${{ matrix.asset }})
+          # Pacote da atualização interna: o .app inteiro, para a assinatura continuar valendo.
+          tar -C dist -czf ${{ matrix.update }} ArtApp.app
       - uses: actions/upload-artifact@v4
         with:
           name: desktop-${{ matrix.target }}
-          path: ${{ matrix.asset }}
+          path: |
+            ${{ matrix.asset }}
+            ${{ matrix.update || matrix.asset }}
           if-no-files-found: error
 
   # Cada push na main que passa nos testes vira uma release pública com o APK, para que o

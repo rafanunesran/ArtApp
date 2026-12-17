@@ -12,6 +12,8 @@ mod color_panel;
 mod crash;
 mod crash_upload;
 mod crash_view;
+#[cfg(not(target_os = "android"))]
+mod desktop_update;
 mod dialogs;
 mod doc_pick;
 mod file_thumbs;

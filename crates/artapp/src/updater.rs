@@ -1,7 +1,8 @@
-//! Atualizar o app (Android): ao abrir, o ArtApp confere a última release no GitHub e, se houver
+//! Atualizar o app (Android, Windows, Linux e macOS): ao abrir, o ArtApp confere a última release no GitHub e, se houver
 //! build mais novo, pergunta "Atualizar agora" ou "Depois". Menu › Atualizar app faz o mesmo com
-//! um toque. O APK é baixado para a pasta do app e entregue ao instalador do Android
-//! (`platform::update`, que chama o `Updater.java`).
+//! um toque. No Android o APK é baixado para a pasta do app e entregue ao instalador do Android
+//! (`platform::update`, que chama o `Updater.java`). No computador o pacote da plataforma é
+//! baixado, o programa é trocado no lugar e o ArtApp reabre (`desktop_update.rs`).
 //!
 //! O Android sempre exige que a pessoa libere "Instalar apps desconhecidos" para o ArtApp uma vez;
 //! depois disso, no Android 12 ou mais novo, a atualização costuma entrar sem outro diálogo.
@@ -20,8 +21,10 @@ use crate::hotswap::{self, Fast};
 use crate::platform::{self, update};
 use crate::theme::{color, panel_frame};
 
-/// O APK publicado em cada release (veja `.github/workflows/android.yml`).
-const APK_ASSET: &str = "ArtApp.apk";
+/// O pacote desta plataforma publicado em cada release (veja `.github/workflows/android.yml`).
+fn asset() -> &'static str {
+    update::ASSET.unwrap_or("ArtApp.apk")
+}
 /// Com o app aberto, volta a conferir ao voltar para ele depois desse tempo (segundos).
 const RECHECK_AFTER: f64 = 3600.0;
 
@@ -54,8 +57,9 @@ impl Release {
     }
 }
 
-/// Lê a resposta de `releases/latest`. A tag é `v<versão>-build.<número>`.
-pub fn parse_release(json: &str) -> Result<Release, String> {
+/// Lê a resposta de `releases/latest`, procurando o pacote `wanted`. A tag é
+/// `v<versão>-build.<número>`.
+pub fn parse_release(json: &str, wanted: &str) -> Result<Release, String> {
     let v: serde_json::Value = serde_json::from_str(json).map_err(|e| e.to_string())?;
     let tag = v["tag_name"].as_str().unwrap_or_default();
     let build = tag
@@ -68,8 +72,8 @@ pub fn parse_release(json: &str) -> Result<Release, String> {
         .unwrap_or_default();
     let asset = all
         .iter()
-        .find(|a| a["name"].as_str() == Some(APK_ASSET))
-        .ok_or("a release não tem o APK")?;
+        .find(|a| a["name"].as_str() == Some(wanted))
+        .ok_or_else(|| format!("a release não tem o pacote {wanted}"))?;
     let assets = all
         .iter()
         .filter_map(|a| {
@@ -81,7 +85,7 @@ pub fn parse_release(json: &str) -> Result<Release, String> {
         .collect();
     let url = asset["browser_download_url"]
         .as_str()
-        .ok_or("APK sem link")?
+        .ok_or("pacote sem link")?
         .to_string();
     let name = v["name"]
         .as_str()
@@ -99,7 +103,7 @@ pub fn parse_release(json: &str) -> Result<Release, String> {
 
 /// Confere a última release e, se der, a biblioteca para atualização rápida.
 fn fetch(running: u64) -> Result<Release, String> {
-    let mut r = parse_release(&update::latest_release_json()?)?;
+    let mut r = parse_release(&update::latest_release_json()?, asset())?;
     if r.build <= running {
         return Ok(r);
     }
@@ -125,9 +129,9 @@ fn fetch(running: u64) -> Result<Release, String> {
     Ok(r)
 }
 
-/// Onde fica o APK baixado de um build.
+/// Onde fica o pacote (APK ou .tar.gz) baixado de um build.
 fn apk_path(build: u64) -> PathBuf {
-    platform::data_dir().join(format!("atualizacao-{build}.apk"))
+    platform::data_dir().join(format!("atualizacao-{build}-{}", asset()))
 }
 
 /// Apaga APKs baixados antes, menos o de `keep`.
@@ -248,6 +252,9 @@ impl Updater {
         }
         let dest = apk_path(release.build);
         remove_old_apks(Some(release.build));
+        if let Some(dir) = dest.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
         // Já baixado (ex.: o Android fechou o app enquanto a pessoa liberava a permissão).
         let ready =
             std::fs::metadata(&dest).is_ok_and(|m| release.size > 0 && m.len() == release.size);
@@ -301,8 +308,9 @@ impl ArtApp {
         self.updater.was_focused = focused;
         if !self.updater.started || (back && now - self.updater.checked_at >= RECHECK_AFTER) {
             if !self.updater.started {
-                // APKs de atualizações que já foram instaladas.
+                // Pacotes de atualizações que já foram instaladas.
                 remove_old_apks(None);
+                update::cleanup();
             }
             self.updater.started = true;
             self.updater.checked_at = now;
@@ -383,7 +391,14 @@ impl ArtApp {
                     // Fechar para instalar não é um erro (ver `crash`).
                     crate::crash::mark_stopped();
                     match update::install(&apk) {
-                        Ok(()) => u.step = Step::Installing,
+                        Ok(()) => {
+                            u.step = Step::Installing;
+                            if !cfg!(target_os = "android") {
+                                // Fecha a janela (o desenho é gravado em `on_exit`) e o
+                                // programa novo abre em seguida.
+                                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                            }
+                        }
                         Err(e) => u.step = Step::Failed(format!("A instalação falhou: {e}")),
                     }
                 } else if let Err(e) = {
@@ -560,9 +575,11 @@ pub fn show(app: &mut ArtApp, ctx: &egui::Context) {
                     ui.label("Instalando a versão nova…");
                 });
                 ui.add(
-                    egui::Label::new(muted(
-                        "O ArtApp fecha sozinho para trocar de versão. Depois é só abrir de novo.",
-                    ))
+                    egui::Label::new(muted(if cfg!(target_os = "android") {
+                        "O ArtApp fecha sozinho para trocar de versão. Depois é só abrir de novo."
+                    } else {
+                        "O ArtApp fecha e abre de novo já na versão nova."
+                    }))
                     .wrap(),
                 );
             });
@@ -606,7 +623,9 @@ mod tests {
                  "browser_download_url": "https://github.com/rafanunesran/ArtApp/releases/download/v0.1.0-build.42/ArtApp.apk"}
             ]
         }"#;
-        let r = parse_release(json).unwrap();
+        let r = parse_release(json, "ArtApp.apk").unwrap();
+        let w = parse_release(json, "ArtApp-Windows-x64.zip").unwrap();
+        assert_eq!(w.url, "https://x/w.zip");
         assert_eq!(r.build, 42);
         assert_eq!(r.name, "ArtApp 0.1.0 (build 42)");
         assert_eq!(r.size, 31457280);
@@ -615,8 +634,9 @@ mod tests {
 
     #[test]
     fn rejects_release_without_apk_or_build() {
-        assert!(parse_release(r#"{"tag_name": "v0.1.0-build.3", "assets": []}"#).is_err());
-        assert!(parse_release(r#"{"tag_name": "v0.1.0", "assets": []}"#).is_err());
-        assert!(parse_release("não é json").is_err());
+        let apk = "ArtApp.apk";
+        assert!(parse_release(r#"{"tag_name": "v0.1.0-build.3", "assets": []}"#, apk).is_err());
+        assert!(parse_release(r#"{"tag_name": "v0.1.0", "assets": []}"#, apk).is_err());
+        assert!(parse_release("não é json", apk).is_err());
     }
 }

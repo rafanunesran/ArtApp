@@ -436,10 +436,13 @@ mod android_files {
     }
 }
 
-/// Atualizar o app pelo próprio app (Android): as chamadas ao `Updater.java` do APK. No desktop
-/// nada disso existe e `SUPPORTED` é `false`.
+/// Atualizar o app pelo próprio app: no Android, as chamadas ao `Updater.java` do APK; no
+/// computador, `desktop_update.rs` (baixa o pacote da release e troca o programa).
 pub mod update {
-    pub const SUPPORTED: bool = cfg!(target_os = "android");
+    /// No Android, e no computador quando o CI informa o número do build (versões das releases)
+    /// e há pacote para esta plataforma.
+    pub const SUPPORTED: bool = cfg!(target_os = "android")
+        || (ASSET.is_some() && option_env!("ARTAPP_VERSION_CODE").is_some());
 
     /// Em que pé está a instalação pedida com [`install`].
     #[derive(Debug, Clone, PartialEq, Eq)]
@@ -459,44 +462,19 @@ pub mod update {
     pub use super::android_update::*;
 
     #[cfg(not(target_os = "android"))]
-    mod desktop {
-        use std::path::Path;
+    pub use crate::desktop_update::*;
 
-        use super::*;
+    /// O pacote baixado em cada release para esta plataforma.
+    #[cfg(target_os = "android")]
+    pub const ASSET: Option<&str> = Some("ArtApp.apk");
 
-        const NO: &str = "só no Android";
+    /// Depois de trocar o programa no computador, abre o novo quando a janela fecha.
+    #[cfg(target_os = "android")]
+    pub fn relaunch_pending() {}
 
-        pub fn installed_build() -> u64 {
-            0
-        }
-        pub fn latest_release_json() -> Result<String, String> {
-            Err(NO.into())
-        }
-        pub fn download(_url: &str, _dest: &Path) -> Result<(), String> {
-            Err(NO.into())
-        }
-        pub fn progress() -> (u64, Option<u64>) {
-            (0, None)
-        }
-        pub fn cancel() {}
-        pub fn can_install() -> bool {
-            false
-        }
-        pub fn open_install_settings() -> Result<(), String> {
-            Err(NO.into())
-        }
-        pub fn install(_apk: &Path) -> Result<(), String> {
-            Err(NO.into())
-        }
-        pub fn install_state() -> InstallState {
-            InstallState::Idle
-        }
-        pub fn restart() -> Result<(), String> {
-            Err(NO.into())
-        }
-    }
-    #[cfg(not(target_os = "android"))]
-    pub use desktop::*;
+    /// Ao abrir: apaga restos de uma atualização no computador.
+    #[cfg(target_os = "android")]
+    pub fn cleanup() {}
 }
 
 /// JNI para `io.github.rafanunesran.artapp.Updater` (android/app/src/main/java).

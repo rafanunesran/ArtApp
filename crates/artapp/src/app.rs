@@ -2433,6 +2433,8 @@ impl eframe::App for ArtApp {
         // segundo plano, porque o processo acaba logo depois.
         self.save_before_exit();
         crate::crash::mark_stopped();
+        // Atualização no computador: o programa novo já está no lugar; abre agora.
+        crate::platform::update::relaunch_pending();
     }
 }
 
