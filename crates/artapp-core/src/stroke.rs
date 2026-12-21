@@ -162,12 +162,21 @@ impl PaintSession {
 
     /// Termina o traço. Devolve o retângulo alterado.
     pub fn end(mut self, doc: &mut Document) -> Rect {
-        if self.opts.taper.end > 0.0 && self.raw.len() > 1 {
-            return self.redo_with_end_taper(doc);
+        // Tudo o que o traço tocou (o retângulo devolvido abaixo é só o último pedaço).
+        let painted = self.bounds().intersect(&doc.bounds());
+        let r = if self.opts.taper.end > 0.0 && self.raw.len() > 1 {
+            self.redo_with_end_taper(doc)
+        } else {
+            self.renderer.finish();
+            self.mirrors.iter_mut().for_each(StrokeRenderer::finish);
+            self.composite(doc)
+        };
+        // Um toque fora do papel não pintou nada: sem isto ficava um passo de desfazer vazio
+        // (o Desfazer "não fazia nada") e o desenho aparecia como alterado.
+        if r.is_empty() && painted.is_empty() {
+            doc.drop_checkpoint();
         }
-        self.renderer.finish();
-        self.mirrors.iter_mut().for_each(StrokeRenderer::finish);
-        self.composite(doc)
+        r
     }
 
     /// Refaz o traço inteiro com o fim afinado (só dá para saber onde é o fim quando ele acaba).
@@ -359,6 +368,21 @@ mod tests {
         );
         s.cancel(&mut doc);
         assert_eq!(doc.layers[0].surface.rgba(55, 50)[3], 0.0);
+        assert!(!doc.can_undo());
+    }
+
+    #[test]
+    fn stroke_outside_the_paper_leaves_no_undo_step() {
+        let mut doc = Document::new(100, 100);
+        let mut s = PaintSession::begin(&mut doc, &BrushSettings::default(), 1.0).unwrap();
+        s.add(
+            &mut doc,
+            &[
+                StrokePoint::new(400.0, 400.0, 1.0),
+                StrokePoint::new(420.0, 400.0, 1.0),
+            ],
+        );
+        assert!(s.end(&mut doc).is_empty());
         assert!(!doc.can_undo());
     }
 
