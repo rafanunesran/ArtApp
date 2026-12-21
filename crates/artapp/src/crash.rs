@@ -144,7 +144,11 @@ fn previous_session() -> Option<String> {
     let state = std::fs::read_to_string(marker()).ok();
     // No computador dá para abrir o ArtApp duas vezes (abrir um arquivo com o app já aberto):
     // o marcador é do outro, que ainda está rodando, e não de uma sessão que caiu.
-    if state.as_deref().and_then(marker_pid).is_some_and(other_instance_alive) {
+    if state
+        .as_deref()
+        .and_then(marker_pid)
+        .is_some_and(other_instance_alive)
+    {
         return None;
     }
     let state = state.map(|s| strip_pid(&s));
@@ -299,7 +303,8 @@ pub fn mark_running(state: &str) {
 
 /// O processo que gravou o marcador (linha `pid N`).
 fn marker_pid(s: &str) -> Option<u32> {
-    s.lines().find_map(|l| l.strip_prefix("pid ")?.trim().parse().ok())
+    s.lines()
+        .find_map(|l| l.strip_prefix("pid ")?.trim().parse().ok())
 }
 
 /// O marcador sem a linha do processo (ela não interessa no relatório).
