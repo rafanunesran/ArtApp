@@ -4734,6 +4734,8 @@ pub fn new_canvas_dialog(app: &mut ArtApp, ctx: &egui::Context) {
     let mut open = true;
     let mut create = None;
     egui::Window::new("Nova tela")
+        // Por cima do trilho de ferramentas e dos painéis (que ficam em Foreground).
+        .order(egui::Order::Foreground)
         .collapsible(false)
         .resizable(false)
         .anchor(Align2::CENTER_CENTER, Vec2::ZERO)

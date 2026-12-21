@@ -207,7 +207,9 @@ fn apply(app: &mut ArtApp, picked: Option<Color32>) {
 /// Mostra o painel (o conteúdo do popup de cor).
 pub fn show(app: &mut ArtApp, ui: &mut egui::Ui) {
     sync(app);
-    ui.horizontal(|ui| {
+    // Quebra em duas linhas quando não cabe: numa linha só, o popup do celular ficava mais
+    // largo que a tela, cobria as ferramentas e cortava "Harmonia".
+    ui.horizontal_wrapped(|ui| {
         for (tab, name) in [
             (ColorTab::Wheel, "Círculo"),
             (ColorTab::Sliders, "Barras"),
