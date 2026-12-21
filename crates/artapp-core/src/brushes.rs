@@ -997,10 +997,12 @@ pub fn preview(settings: &BrushSettings, width: u32, height: u32) -> Vec<[u8; 4]
     brush.color = [1.0, 1.0, 1.0, 1.0];
     brush.erase = false;
     let n = 48;
+    // Margem de meio pincel nas pontas: com 8 px fixos, os pincéis grossos saíam cortados.
+    let margin = (f64::from(brush.size) / 2.0 + 3.0).max(8.0);
     let pts: Vec<photocraft_paint::StrokePoint> = (0..=n)
         .map(|i| {
             let t = i as f64 / n as f64;
-            let x = 8.0 + t * (w as f64 - 16.0);
+            let x = margin + t * (w as f64 - 2.0 * margin);
             let y = h as f64 * 0.5 + (t * std::f64::consts::TAU).sin() * h as f64 * 0.22;
             // Pressão sobe e desce, para mostrar a dinâmica do pincel.
             let p = (t * std::f64::consts::PI).sin() as f32;
