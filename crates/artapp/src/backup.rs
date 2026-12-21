@@ -543,6 +543,8 @@ pub fn show(app: &mut ArtApp, ctx: &egui::Context) {
     let mut open = true;
     let mut changed = false;
     egui::Window::new("Backup")
+        // Por cima do trilho de ferramentas e dos painéis (que ficam em Foreground).
+        .order(egui::Order::Foreground)
         .open(&mut open)
         .collapsible(false)
         .resizable(false)

@@ -16,7 +16,8 @@ pub fn show(app: &mut ArtApp, ctx: &egui::Context) {
         .open(&mut open)
         .collapsible(false)
         .resizable(false)
-        .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+        // Preso pelo topo: quando a pergunta de enviar some, a janela não pula para cima.
+        .anchor(Align2::CENTER_TOP, Vec2::new(0.0, 56.0))
         .order(egui::Order::Foreground)
         .frame(panel_frame())
         .show(ctx, |ui| {

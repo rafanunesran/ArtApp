@@ -430,6 +430,8 @@ impl ArtApp {
 
 fn window(title: &str) -> egui::Window<'_> {
     egui::Window::new(title)
+        // Por cima do trilho de ferramentas e dos painéis (que ficam em Foreground).
+        .order(egui::Order::Foreground)
         .collapsible(false)
         .resizable(false)
         .anchor(Align2::CENTER_CENTER, Vec2::ZERO)

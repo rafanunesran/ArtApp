@@ -66,6 +66,8 @@ pub struct MixSession {
     history: Option<Surface>,
     /// Tinta que mistura: ajustes e a tinta no pincel (reservatório e o que pegou da tela).
     mixer: Option<(MixerSettings, MixerState)>,
+    /// Alguma marca caiu dentro do papel (sem isso o traço não deixa passo de desfazer).
+    touched: bool,
 }
 
 impl MixSession {
@@ -136,6 +138,7 @@ impl MixSession {
             offset: None,
             history: None,
             mixer: None,
+            touched: false,
         })
     }
 
@@ -250,10 +253,15 @@ impl MixSession {
             dirty = dirty.union(&rect);
         }
         self.done = all.len();
+        self.touched |= !dirty.is_empty();
         dirty
     }
 
-    pub fn end(self) -> Rect {
+    /// Termina o traço. Se nenhuma marca caiu no papel, tira o passo de desfazer vazio.
+    pub fn end(self, doc: &mut Document) -> Rect {
+        if !self.touched {
+            doc.drop_checkpoint();
+        }
         Rect::EMPTY
     }
 
@@ -393,6 +401,22 @@ mod tests {
     use super::*;
 
     #[test]
+    fn mix_stroke_outside_the_paper_leaves_no_undo_step() {
+        let mut doc = Document::new(50, 50);
+        let mut s =
+            MixSession::begin(&mut doc, MixKind::Blur, &BrushSettings::default(), 1.0).unwrap();
+        s.add(
+            &mut doc,
+            &[
+                StrokePoint::new(300.0, 300.0, 1.0),
+                StrokePoint::new(320.0, 300.0, 1.0),
+            ],
+        );
+        s.end(&mut doc);
+        assert!(!doc.can_undo());
+    }
+
+    #[test]
     fn smudge_drags_paint_and_blur_softens_the_edge() {
         for kind in [MixKind::Smudge, MixKind::Blur] {
             let mut doc = Document::new(100, 40);
@@ -408,7 +432,7 @@ mod tests {
                 .map(|i| StrokePoint::new(40.0 + i as f64, 20.0, 1.0))
                 .collect();
             assert!(!s.add(&mut doc, &pts).is_empty());
-            s.end();
+            s.end(&mut doc);
             // Tinta passou da borda (x = 50) para a área vazia.
             assert!(doc.layers[0].surface.rgba(52, 20)[3] > 0.05, "{kind:?}");
             assert!(doc.undo());
@@ -438,7 +462,7 @@ mod tests {
                 .map(|i| StrokePoint::new(10.0 + i as f64, 20.0, 1.0))
                 .collect();
             s.add(&mut doc, &pts);
-            s.end();
+            s.end(&mut doc);
             doc.layers[0].surface.rgba(45, 20)
         };
         let dry = run(0.0);
@@ -471,7 +495,7 @@ mod tests {
         pts.extend((0..=80).map(|i| StrokePoint::new(100.0, 60.0 + i as f64 * 0.0, 1.0)));
         pts.extend((0..=80).map(|i| StrokePoint::new(60.0, 20.0 + i as f64, 1.0)));
         s.add(&mut doc, &pts);
-        s.end();
+        s.end(&mut doc);
         let once = doc.layers[0].surface.rgba(30, 60)[3];
         let twice = doc.layers[0].surface.rgba(60, 60)[3];
         assert!(once > 0.1 && once < 0.8, "uma passada: {once}");
@@ -504,7 +528,7 @@ mod tests {
             .map(|i| StrokePoint::new(20.0 + i as f64, 20.0, 1.0))
             .collect();
         assert!(!s.add(&mut doc, &pts).is_empty());
-        s.end();
+        s.end(&mut doc);
         // No caminho o vermelho saiu; longe dele continua.
         assert!(doc.layers[0].surface.rgba(30, 20)[3] < 0.2);
         assert_eq!(doc.layers[0].surface.rgba(5, 5)[3], 1.0);

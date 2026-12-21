@@ -323,7 +323,17 @@ fn file_menu(app: &mut ArtApp, ui: &mut egui::Ui) {
     let max_h = (ui.ctx().content_rect().height() - 80.0).max(200.0);
     egui::ScrollArea::vertical()
         .max_height(max_h)
-        .show(ui, |ui| file_menu_items(app, ui));
+        // Sem isto o menu rolava com ~400 px mesmo com a tela alta sobrando.
+        .min_scrolled_height(max_h)
+        .show(ui, |ui| {
+            // Espaço à direita para a barra de rolagem não cobrir as setinhas "›".
+            egui::Frame::new()
+                .inner_margin(egui::Margin {
+                    right: 10,
+                    ..Default::default()
+                })
+                .show(ui, |ui| file_menu_items(app, ui));
+        });
 }
 
 /// Grupos do menu principal. O menu abre na lista de grupos; tocar num grupo mostra os itens
@@ -398,8 +408,16 @@ fn reset_menu_group(ctx: &egui::Context) {
 }
 
 fn menu_item(ui: &mut egui::Ui, glyph: char, text: &str) -> egui::Response {
+    // No celular não há teclado: o atalho "(Ctrl+X)" só quebrava a linha em duas.
+    let text = if is_compact(ui.ctx()) {
+        text.split_once(" (Ctrl").map_or(text, |(t, _)| t)
+    } else {
+        text
+    };
+    // Uma linha só: quebrada, a segunda linha começava embaixo do ícone e parecia outro item.
     ui.add(
         egui::Button::new(RichText::new(format!("{glyph}   {text}")).size(15.0))
+            .wrap_mode(egui::TextWrapMode::Extend)
             .frame(false)
             .min_size(Vec2::new(210.0, 36.0)),
     )
@@ -949,6 +967,8 @@ pub fn tool_rail(app: &mut ArtApp, ctx: &egui::Context, canvas: egui::Rect) {
     let w = rail_w(canvas, portrait);
     // Centralizado na altura, como no protótipo; encosta no topo se a tela for baixa.
     let y = (canvas.center().y - h / 2.0).max(canvas.min.y + GAP);
+    // Os sliders do celular em pé começam na mesma altura (ver `side_sliders`).
+    ctx.data_mut(|d| d.insert_temp(Id::unique("rail_top"), y));
     let x = if app.left_handed {
         canvas.max.x - (if portrait { 6.0 } else { GAP }) - w
     } else {
@@ -966,8 +986,11 @@ pub fn tool_rail(app: &mut ArtApp, ctx: &egui::Context, canvas: egui::Rect) {
                     ui.vertical_centered(|ui| {
                         color_button(app, ui, side);
                         ui.add(egui::Separator::default().horizontal().spacing(6.0));
+                        let scroll_h = (h - side - 24.0).max(side);
                         egui::ScrollArea::vertical()
-                            .max_height((h - side - 24.0).max(side))
+                            .max_height(scroll_h)
+                            // Sem isto a coluna rolava com metade da altura que tinha.
+                            .min_scrolled_height(scroll_h)
                             .show(ui, |ui| tool_buttons(app, ui, true, cols, side));
                     });
                 });
@@ -994,7 +1017,11 @@ pub fn side_sliders(app: &mut ArtApp, ctx: &egui::Context, canvas: egui::Rect, p
         canvas.min.x + edge + rail_w(canvas, portrait) + 6.0
     };
     let y = if portrait {
-        canvas.min.y + GAP
+        // Alinhados com o topo do trilho, e não soltos no alto da tela.
+        ctx.data(|d| d.get_temp::<f32>(Id::unique("rail_top")))
+            .unwrap_or(canvas.min.y + GAP)
+            .min(canvas.max.y - 2.0 * h - 12.0 - GAP)
+            .max(canvas.min.y + GAP)
     } else {
         (canvas.center().y - h - 6.0).max(canvas.min.y + GAP)
     };
@@ -1178,8 +1205,10 @@ fn panel_area(
         } else {
             canvas.min.x + rail
         };
+        // A posição é a do canto de baixo (ver `pivot` abaixo): a folha fica colada embaixo
+        // mesmo quando o conteúdo é mais baixo que `h`.
         (
-            Pos2::new(x, canvas.max.y - h - 6.0),
+            Pos2::new(x, canvas.max.y - 6.0),
             canvas.width() - rail - 6.0,
             h - 24.0,
         )
@@ -1201,8 +1230,14 @@ fn panel_area(
     };
     let max_h = max_h.max(120.0);
     let docked = (!portrait).then_some(false);
+    let pivot = if portrait {
+        Align2::LEFT_BOTTOM
+    } else {
+        Align2::LEFT_TOP
+    };
     egui::Area::new(Id::unique(id))
         .order(Order::Foreground)
+        .pivot(pivot)
         .fixed_pos(pos)
         .show(ctx, |ui| {
             panel_frame()
@@ -2637,12 +2672,17 @@ fn brush_library(app: &mut ArtApp, ui: &mut egui::Ui) {
         .data_mut(|d| d.get_temp::<String>(search_key))
         .unwrap_or_default();
     ui.horizontal(|ui| {
+        // A dica longa era cortada no meio; a completa fica no passar do mouse.
+        let clear_w = if search.is_empty() { 0.0 } else { 44.0 };
         ui.add(
             egui::TextEdit::singleline(&mut search)
-                .hint_text("Buscar: nome, categoria ou jeito (pressão, textura…)")
-                .desired_width(ui.available_width() - 40.0),
-        );
-        if !search.is_empty() && ui.button(icon::X.to_string()).clicked() {
+                .hint_text("Buscar pincel (nome, textura…)")
+                .desired_width(ui.available_width() - clear_w),
+        )
+        .on_hover_text("Busca pelo nome, pela categoria ou pelo jeito (pressão, textura…)");
+        if !search.is_empty()
+            && theme::icon_button_sized(ui, icon::X, false, "Limpar a busca", 32.0).clicked()
+        {
             search.clear();
         }
     });
@@ -4672,6 +4712,16 @@ pub fn toast(app: &ArtApp, ctx: &egui::Context, canvas: egui::Rect, bottom_offse
                 .corner_radius(CornerRadius::same(20))
                 .inner_margin(egui::Margin::symmetric(16, 10))
                 .show(ui, |ui| {
+                    // Largura fixa a cada quadro: a área ancorada encolhia de um quadro para o
+                    // outro e a mensagem virava uma coluna de uma palavra por linha.
+                    let font = egui::FontId::proportional(13.5);
+                    let text_w = ui.fonts_mut(|f| {
+                        f.layout_no_wrap(app.status.clone(), font, color::TEXT)
+                            .size()
+                            .x
+                    });
+                    let max_w = (canvas.width() - 2.0 * GAP - 32.0).clamp(120.0, 520.0);
+                    ui.set_width(text_w.min(max_w).ceil());
                     ui.label(RichText::new(&app.status).size(13.5).color(color::TEXT));
                 });
         });
@@ -4684,6 +4734,8 @@ pub fn new_canvas_dialog(app: &mut ArtApp, ctx: &egui::Context) {
     let mut open = true;
     let mut create = None;
     egui::Window::new("Nova tela")
+        // Por cima do trilho de ferramentas e dos painéis (que ficam em Foreground).
+        .order(egui::Order::Foreground)
         .collapsible(false)
         .resizable(false)
         .anchor(Align2::CENTER_CENTER, Vec2::ZERO)

@@ -220,6 +220,8 @@ pub fn show(app: &mut ArtApp, ctx: &egui::Context) {
     };
     let mut done = false;
     egui::Window::new("Voltar ao projeto")
+        // Por cima do trilho de ferramentas e dos painéis (que ficam em Foreground).
+        .order(egui::Order::Foreground)
         .collapsible(false)
         .resizable(false)
         .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
