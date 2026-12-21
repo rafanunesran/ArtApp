@@ -4712,6 +4712,16 @@ pub fn toast(app: &ArtApp, ctx: &egui::Context, canvas: egui::Rect, bottom_offse
                 .corner_radius(CornerRadius::same(20))
                 .inner_margin(egui::Margin::symmetric(16, 10))
                 .show(ui, |ui| {
+                    // Largura fixa a cada quadro: a área ancorada encolhia de um quadro para o
+                    // outro e a mensagem virava uma coluna de uma palavra por linha.
+                    let font = egui::FontId::proportional(13.5);
+                    let text_w = ui.fonts_mut(|f| {
+                        f.layout_no_wrap(app.status.clone(), font, color::TEXT)
+                            .size()
+                            .x
+                    });
+                    let max_w = (canvas.width() - 2.0 * GAP - 32.0).clamp(120.0, 520.0);
+                    ui.set_width(text_w.min(max_w).ceil());
                     ui.label(RichText::new(&app.status).size(13.5).color(color::TEXT));
                 });
         });

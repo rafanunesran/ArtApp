@@ -1687,7 +1687,7 @@ fn end_stroke(app: &mut ArtApp) {
     let quick = s.quick.clone();
     let dirty = match s.kind {
         ActiveKind::Paint(session) => session.end(&mut app.doc),
-        ActiveKind::Mix(session) => session.end(),
+        ActiveKind::Mix(session) => session.end(&mut app.doc),
         ActiveKind::Shape {
             tool: Tool::Balloon,
             from,
