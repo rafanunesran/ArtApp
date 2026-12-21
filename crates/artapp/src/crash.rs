@@ -142,6 +142,12 @@ fn previous_session() -> Option<String> {
         .and_then(|s| s.trim().parse().ok())
         .unwrap_or(0);
     let state = std::fs::read_to_string(marker()).ok();
+    // No computador dá para abrir o ArtApp duas vezes (abrir um arquivo com o app já aberto):
+    // o marcador é do outro, que ainda está rodando, e não de uma sessão que caiu.
+    if state.as_deref().and_then(marker_pid).is_some_and(other_instance_alive) {
+        return None;
+    }
+    let state = state.map(|s| strip_pid(&s));
     let _ = std::fs::remove_file(marker());
     let newest = panic_files().into_iter().next();
     let mut r = String::new();
@@ -285,11 +291,93 @@ pub fn mark_running(state: &str) {
     if let Ok(mut s) = STATE.lock() {
         state.clone_into(&mut s);
     }
-    let _ = std::fs::write(marker(), format!("build {} · {state}", build()));
+    let _ = std::fs::write(
+        marker(),
+        format!("build {} · {state}\npid {}", build(), std::process::id()),
+    );
+}
+
+/// O processo que gravou o marcador (linha `pid N`).
+fn marker_pid(s: &str) -> Option<u32> {
+    s.lines().find_map(|l| l.strip_prefix("pid ")?.trim().parse().ok())
+}
+
+/// O marcador sem a linha do processo (ela não interessa no relatório).
+fn strip_pid(s: &str) -> String {
+    s.lines()
+        .filter(|l| !l.starts_with("pid "))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Outro ArtApp com este número de processo ainda está aberto? No Android nunca há dois.
+fn other_instance_alive(pid: u32) -> bool {
+    if cfg!(target_os = "android") || pid == std::process::id() {
+        return false;
+    }
+    let name = process_name(pid).unwrap_or_default().to_lowercase();
+    name.contains("artapp")
+}
+
+/// Nome do programa do processo `pid`, se ele existir.
+#[cfg(target_os = "linux")]
+fn process_name(pid: u32) -> Option<String> {
+    std::fs::read_to_string(format!("/proc/{pid}/comm")).ok()
+}
+
+#[cfg(windows)]
+fn process_name(pid: u32) -> Option<String> {
+    use std::os::windows::process::CommandExt as _;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let out = std::process::Command::new("tasklist")
+        .args(["/FI", &format!("PID eq {pid}"), "/NH", "/FO", "CSV"])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .ok()?;
+    let text = String::from_utf8_lossy(&out.stdout).into_owned();
+    // Sem processo, o tasklist responde uma frase (sem aspas); com ele, "nome","pid",...
+    text.contains(&format!("\"{pid}\"")).then_some(text)
+}
+
+#[cfg(not(any(target_os = "linux", windows)))]
+fn process_name(pid: u32) -> Option<String> {
+    let out = std::process::Command::new("ps")
+        .args(["-p", &pid.to_string(), "-o", "comm="])
+        .output()
+        .ok()?;
+    out.status
+        .success()
+        .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
 /// O app foi para o segundo plano ou vai fechar de propósito: um fim sem o marcador não é
 /// um fechamento inesperado.
 pub fn mark_stopped() {
-    let _ = std::fs::remove_file(marker());
+    // Se o marcador é de outro ArtApp aberto no computador, ele continua valendo.
+    let other = std::fs::read_to_string(marker())
+        .ok()
+        .and_then(|s| marker_pid(&s))
+        .is_some_and(|pid| pid != std::process::id() && other_instance_alive(pid));
+    if !other {
+        let _ = std::fs::remove_file(marker());
+    }
+}
+
+#[cfg(test)]
+mod marker_tests {
+    use super::*;
+
+    #[test]
+    fn marker_keeps_pid_out_of_report() {
+        let s = "build 140 · tela 100×100, 1 camadas\npid 4242";
+        assert_eq!(marker_pid(s), Some(4242));
+        assert_eq!(strip_pid(s), "build 140 · tela 100×100, 1 camadas");
+        // Marcadores antigos (sem pid) continuam valendo como fechamento de repente.
+        assert_eq!(marker_pid("build 133 · tela"), None);
+    }
+
+    #[test]
+    fn own_process_is_not_another_instance() {
+        assert!(!other_instance_alive(std::process::id()));
+    }
 }
