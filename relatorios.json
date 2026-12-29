@@ -1,6 +1,6 @@
 {
  "versao": 1,
- "atualizado": 1797466623,
+ "atualizado": 1798577388,
  "vistos": [
   "oYSzJZLMrnRt",
   "cfJtYZlvZGDJ",
@@ -18,7 +18,8 @@
   "1wYWvNldwbM5",
   "JBWfUEdZ43Uc",
   "QwaqnyxcRJvr",
-  "GuRUtBKcFnUP"
+  "GuRUtBKcFnUP",
+  "Oj8gDchhBc2A"
  ],
  "grupos": {
   "53bb9260b43f": {
@@ -26,19 +27,25 @@
    "tipo": "fechou",
    "erro": "fechou sem mensagem de erro",
    "onde": "",
-   "total": 17,
+   "total": 18,
    "primeira": 1796004034,
-   "ultima": 1797460422,
+   "ultima": 1798566085,
    "builds": {
     "131": 12,
-    "133": 4,
+    "133": 5,
     "?": 1
    },
    "sistemas": {
-    "android aarch64": 16,
+    "android aarch64": 17,
     "windows x86_64": 1
    },
    "exemplos": [
+    {
+     "hora": 1798566085,
+     "build": 133,
+     "sistema": "android aarch64",
+     "texto": "O app fechou de repente, sem erro do Rust (costuma ser falta de memória ou uma falha do driver gráfico).\nÚltimo estado: build 133 · tela 1536×2048, 1 camadas, memória 0 MB de 2796 MB, ferramenta Brush, 356 s aberto"
+    },
     {
      "hora": 1797460422,
      "build": null,
@@ -50,12 +57,6 @@
      "build": 133,
      "sistema": "android aarch64",
      "texto": "O app fechou de repente, sem erro do Rust (costuma ser falta de memória ou uma falha do driver gráfico).\nÚltimo estado: build 133 · tela 4093×5787, 54 camadas, memória 2546 MB de 2796 MB, ferramenta Brush, 78 s aberto"
-    },
-    {
-     "hora": 1796008549,
-     "build": 133,
-     "sistema": "android aarch64",
-     "texto": "O app fechou de repente, sem erro do Rust (costuma ser falta de memória ou uma falha do driver gráfico).\nÚltimo estado: build 133 · tela 4093×5787, 78 camadas, memória 3933 MB de 2796 MB, ferramenta Brush, 467 s aberto"
     }
    ],
    "issue": 7,
